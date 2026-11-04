@@ -2,11 +2,14 @@ import base64
 import logging
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastmcp import FastMCP
+from pydantic import Field
 
+from core import charts as _charts
 from core import comments as _comments
+from core import comparison as _comparison
 from core import content as _content
 from core import export as _export
 from core import io as _io
@@ -281,6 +284,64 @@ def tool_create_style(
     return {'style': s}
 
 
+def tool_add_chart_end(
+    doc_id: str,
+    chart_type: str,
+    categories: list[str],
+    series: list[dict],
+    width_points: float = 432,
+    height_points: float = 252,
+):
+    return {
+        'chartIndex': _charts.add_chart_end(
+            doc_id,
+            chart_type,
+            categories,
+            series,
+            width_points=width_points,
+            height_points=height_points,
+        )
+    }
+
+
+def tool_list_charts(doc_id: str):
+    return {'charts': _charts.list_charts(doc_id)}
+
+
+def tool_get_waterfall_totals(
+    doc_id: str,
+    chart_index: int,
+    series_index: int = 0,
+    point_index: Optional[int] = None,
+):
+    return {
+        'chartIndex': chart_index,
+        'seriesIndex': series_index,
+        'points': _charts.get_waterfall_totals(
+            doc_id, chart_index, series_index=series_index, point_index=point_index
+        ),
+    }
+
+
+def tool_format_chart_plot_area(
+    doc_id: str,
+    chart_index: int,
+    fill_color: Optional[str] = None,
+    gradient: Optional[dict] = None,
+    line_color: Optional[str] = None,
+    line_width_points: Optional[float] = None,
+):
+    _charts.format_chart_plot_area(
+        doc_id,
+        chart_index,
+        fill_color=fill_color,
+        gradient=gradient,
+        line_color=line_color,
+        line_width_points=line_width_points,
+    )
+    return {}
+
+
 def tool_add_table_end(
     doc_id: str, rows: int, cols: int, data: Optional[list] = None, has_header_row: bool = False
 ):
@@ -331,21 +392,48 @@ def tool_add_table_at_paragraph(
     return {'tableIndex': int(idx)}
 
 
-def tool_insert_list_end(doc_id: str, items: list, kind: str = 'bullet'):
-    _content.insert_list(doc_id=doc_id, items=items, kind=kind, where='end', paragraph_index=None)
+def tool_insert_list_end(
+    doc_id: str, items: list, kind: str = 'bullet', remove_list_level_tab_stop: bool = False
+):
+    _content.insert_list(
+        doc_id=doc_id,
+        items=items,
+        kind=kind,
+        where='end',
+        paragraph_index=None,
+        remove_list_level_tab_stop=remove_list_level_tab_stop,
+    )
     return {}
 
 
-def tool_insert_list_start(doc_id: str, items: list, kind: str = 'bullet'):
-    _content.insert_list(doc_id=doc_id, items=items, kind=kind, where='start', paragraph_index=None)
+def tool_insert_list_start(
+    doc_id: str, items: list, kind: str = 'bullet', remove_list_level_tab_stop: bool = False
+):
+    _content.insert_list(
+        doc_id=doc_id,
+        items=items,
+        kind=kind,
+        where='start',
+        paragraph_index=None,
+        remove_list_level_tab_stop=remove_list_level_tab_stop,
+    )
     return {}
 
 
 def tool_insert_list_at_paragraph(
-    doc_id: str, items: list, paragraph_index: int, kind: str = 'bullet'
+    doc_id: str,
+    items: list,
+    paragraph_index: int,
+    kind: str = 'bullet',
+    remove_list_level_tab_stop: bool = False,
 ):
     _content.insert_list(
-        doc_id=doc_id, items=items, kind=kind, where='paragraph', paragraph_index=paragraph_index
+        doc_id=doc_id,
+        items=items,
+        kind=kind,
+        where='paragraph',
+        paragraph_index=paragraph_index,
+        remove_list_level_tab_stop=remove_list_level_tab_stop,
     )
     return {}
 
@@ -395,6 +483,7 @@ def tool_insert_numbered_list_near_text(
     position: str = 'after',
     target_paragraph_index: Optional[int] = None,
     bullet_type: str = 'bullet',
+    remove_list_level_tab_stop: bool = False,
 ):
     kind = 'number' if (bullet_type or '').lower() == 'number' else 'bullet'
     _content.insert_near_text(
@@ -405,6 +494,7 @@ def tool_insert_numbered_list_near_text(
         content_type='list',
         items=list_items or [],
         kind=kind,
+        remove_list_level_tab_stop=remove_list_level_tab_stop,
     )
     return {}
 
@@ -769,6 +859,23 @@ def tool_merge(
     return {'docId': new_id}
 
 
+def tool_compare_documents(
+    doc_id: str,
+    compare_to_doc_id: str,
+    author: str = 'MCP',
+    date_time_iso: Optional[str] = None,
+    compare_list_definitions: bool = False,
+):
+    _comparison.compare_documents(
+        doc_id=doc_id,
+        compare_to_doc_id=compare_to_doc_id,
+        author=author,
+        date_time_iso=date_time_iso,
+        compare_list_definitions=compare_list_definitions,
+    )
+    return {}
+
+
 def tool_save_as_new(doc_id: str, name: str, fmt: str = 'docx'):
     new_id, new_name = _io.save_as_new(doc_id, name, fmt=fmt)
     _store_add_mapping(new_id, new_name)
@@ -863,6 +970,7 @@ def tool_sign_document(
     office_version: Optional[str] = None,
     vertical_resolution: Optional[int] = None,
     windows_version: Optional[str] = None,
+    timestamp_settings: Optional[dict] = None,
 ):
     _signatures.sign_document(
         doc_id,
@@ -874,6 +982,7 @@ def tool_sign_document(
         office_version=office_version,
         vertical_resolution=vertical_resolution,
         windows_version=windows_version,
+        timestamp_settings=timestamp_settings,
     )
     return {}
 
@@ -1172,6 +1281,91 @@ def register_tools() -> None:
             color=color,
         )
 
+    @mcp.tool(description='Add a chart at the end of the document')
+    def add_chart_end(
+        doc_id: str,
+        chart_type: Annotated[str, Field(description='Chart type: column or waterfall')],
+        categories: list[str],
+        series: Annotated[
+            list[dict],
+            Field(
+                description=(
+                    'Series objects with name and numeric values matching categories; '
+                    'waterfall requires an is_subtotal boolean array matching categories. '
+                    'is_subtotal is only supported for waterfall charts.'
+                )
+            ),
+        ],
+        width_points: Annotated[float, Field(strict=True)] = 432,
+        height_points: Annotated[float, Field(strict=True)] = 252,
+    ):
+        return tool_add_chart_end(
+            doc_id,
+            chart_type,
+            categories,
+            series,
+            width_points=width_points,
+            height_points=height_points,
+        )
+
+    @mcp.tool(description='List charts in document traversal order with series metadata')
+    def list_charts(doc_id: str):
+        return tool_list_charts(doc_id)
+
+    @mcp.tool(description='Inspect total flags for waterfall chart data points')
+    def get_waterfall_totals(
+        doc_id: str,
+        chart_index: Annotated[
+            int, Field(strict=True, description='Zero-based chartIndex from list_charts')
+        ],
+        series_index: Annotated[
+            int, Field(strict=True, description='Zero-based seriesIndex from list_charts')
+        ] = 0,
+        point_index: Annotated[
+            Optional[int],
+            Field(strict=True, description='Zero-based data position; omit to inspect all points'),
+        ] = None,
+    ):
+        return tool_get_waterfall_totals(
+            doc_id, chart_index, series_index=series_index, point_index=point_index
+        )
+
+    @mcp.tool(description='Set fill and line formatting for a chart plot area')
+    def format_chart_plot_area(
+        doc_id: str,
+        chart_index: Annotated[
+            int, Field(strict=True, description='Zero-based chartIndex from list_charts')
+        ],
+        fill_color: Annotated[
+            Optional[str],
+            Field(description='RGB hex with optional #; mutually exclusive with gradient'),
+        ] = None,
+        gradient: Annotated[
+            Optional[dict],
+            Field(
+                description=(
+                    'One-color gradient: required color (RGB hex with optional #); '
+                    'style defaults to horizontal (also vertical, diagonal_up, diagonal_down, '
+                    'from_corner, from_center); variant defaults to variant1 (through variant4); '
+                    'degree defaults to 0.5 (0 to 1 inclusive). '
+                    'Omitted formatting fields retain values.'
+                )
+            ),
+        ] = None,
+        line_color: Annotated[Optional[str], Field(description='RGB hex with optional #')] = None,
+        line_width_points: Annotated[
+            Optional[float], Field(strict=True, description='Positive finite line width in points')
+        ] = None,
+    ):
+        return tool_format_chart_plot_area(
+            doc_id,
+            chart_index,
+            fill_color=fill_color,
+            gradient=gradient,
+            line_color=line_color,
+            line_width_points=line_width_points,
+        )
+
     @mcp.tool(description='Add a table at the end of the document')
     def add_table_end(
         doc_id: str, rows: int, cols: int, data: Optional[list] = None, has_header_row: bool = False
@@ -1198,18 +1392,42 @@ def register_tools() -> None:
         )
 
     @mcp.tool(description='Insert a bulleted or numbered list at the end')
-    def insert_list_end(doc_id: str, items: list, kind: str = 'bullet'):
-        return tool_insert_list_end(doc_id, items, kind=kind)
+    def insert_list_end(
+        doc_id: str,
+        items: list,
+        kind: str = 'bullet',
+        remove_list_level_tab_stop: bool = False,
+    ):
+        return tool_insert_list_end(
+            doc_id, items, kind=kind, remove_list_level_tab_stop=remove_list_level_tab_stop
+        )
 
     @mcp.tool(description='Insert a bulleted or numbered list at the start')
-    def insert_list_start(doc_id: str, items: list, kind: str = 'bullet'):
-        return tool_insert_list_start(doc_id, items, kind=kind)
+    def insert_list_start(
+        doc_id: str,
+        items: list,
+        kind: str = 'bullet',
+        remove_list_level_tab_stop: bool = False,
+    ):
+        return tool_insert_list_start(
+            doc_id, items, kind=kind, remove_list_level_tab_stop=remove_list_level_tab_stop
+        )
 
     @mcp.tool(description='Insert a list at the specified paragraph')
     def insert_list_at_paragraph(
-        doc_id: str, items: list, paragraph_index: int, kind: str = 'bullet'
+        doc_id: str,
+        items: list,
+        paragraph_index: int,
+        kind: str = 'bullet',
+        remove_list_level_tab_stop: bool = False,
     ):
-        return tool_insert_list_at_paragraph(doc_id, items, paragraph_index, kind=kind)
+        return tool_insert_list_at_paragraph(
+            doc_id,
+            items,
+            paragraph_index,
+            kind=kind,
+            remove_list_level_tab_stop=remove_list_level_tab_stop,
+        )
 
     @mcp.tool(description='Insert a heading near the found text or paragraph index')
     def insert_header_near_text(
@@ -1244,9 +1462,16 @@ def register_tools() -> None:
         position: str = 'after',
         target_paragraph_index: Optional[int] = None,
         bullet_type: str = 'bullet',
+        remove_list_level_tab_stop: bool = False,
     ):
         return tool_insert_numbered_list_near_text(
-            doc_id, target_text, list_items, position, target_paragraph_index, bullet_type
+            doc_id,
+            target_text,
+            list_items,
+            position,
+            target_paragraph_index,
+            bullet_type,
+            remove_list_level_tab_stop,
         )
 
     @mcp.tool(description='Add an image (base64) at the end of the document')
@@ -1311,9 +1536,9 @@ def register_tools() -> None:
     def format_table(
         doc_id: str,
         table_index: int,
-        has_header_row: bool = None,
-        border_style: str = None,
-        shading: list = None,
+        has_header_row: Optional[bool] = None,
+        border_style: Optional[str] = None,
+        shading: Optional[list] = None,
     ):
         return tool_format_table(
             doc_id,
@@ -1462,6 +1687,22 @@ def register_tools() -> None:
             resolve_theme_colors=resolve_theme_colors,
         )
 
+    @mcp.tool(description='Compare two documents and save revisions in the source document')
+    def compare_documents(
+        doc_id: str,
+        compare_to_doc_id: str,
+        author: str = 'MCP',
+        date_time_iso: Optional[str] = None,
+        compare_list_definitions: bool = False,
+    ):
+        return tool_compare_documents(
+            doc_id=doc_id,
+            compare_to_doc_id=compare_to_doc_id,
+            author=author,
+            date_time_iso=date_time_iso,
+            compare_list_definitions=compare_list_definitions,
+        )
+
     @mcp.tool(description='Save a copy of the document with a new name and format')
     def save_as_new(doc_id: str, name: str, fmt: str = 'docx'):
         return tool_save_as_new(doc_id, name, fmt=fmt)
@@ -1543,6 +1784,7 @@ def register_tools() -> None:
         office_version: Optional[str] = None,
         vertical_resolution: Optional[int] = None,
         windows_version: Optional[str] = None,
+        timestamp_settings: Optional[dict] = None,
     ):
         return tool_sign_document(
             doc_id=doc_id,
@@ -1554,6 +1796,7 @@ def register_tools() -> None:
             office_version=office_version,
             vertical_resolution=vertical_resolution,
             windows_version=windows_version,
+            timestamp_settings=timestamp_settings,
         )
 
     @mcp.tool(description='Get document digital signature metadata')

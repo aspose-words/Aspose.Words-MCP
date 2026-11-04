@@ -186,10 +186,7 @@ def _reject_stacked_quantifiers(pattern: str) -> None:
 
 
 def _is_valid_quantifier_body(body: str) -> bool:
-    for char in body:
-        if not (char.isdigit() or char == ','):
-            return False
-    return True
+    return all(char.isdigit() or char == ',' for char in body)
 
 
 def find_heading_style_by_name(doc: aw.Document, level: int):
@@ -458,10 +455,11 @@ def add_page_break(doc_id: str, where: str = 'end', paragraph_index: Optional[in
 
 def insert_list(
     doc_id: str,
-    items: List[str] = None,
+    items: Optional[List[str]] = None,
     kind: str = 'bullet',
     where: str = 'end',
     paragraph_index: Optional[int] = None,
+    remove_list_level_tab_stop: bool = False,
 ) -> bool:
     if items is None:
         items = []
@@ -474,6 +472,8 @@ def insert_list(
         builder.list_format.apply_number_default()
     else:
         builder.list_format.apply_bullet_default()
+    if remove_list_level_tab_stop:
+        builder.list_format.list_level.remove_tab_stop()
     for it in items or []:
         builder.writeln(str(it))
     builder.list_format.remove_numbers()
@@ -491,6 +491,7 @@ def insert_near_text(
     level: Optional[int] = None,
     items: Optional[List[str]] = None,
     kind: Optional[str] = None,
+    remove_list_level_tab_stop: bool = False,
 ) -> bool:
     path = ensure_path(doc_id)
     doc = aw.Document(str(path))
@@ -525,6 +526,7 @@ def insert_near_text(
             kind=kind or 'bullet',
             where='paragraph',
             paragraph_index=pidx,
+            remove_list_level_tab_stop=remove_list_level_tab_stop,
         )
     else:
         builder.writeln(text or '')

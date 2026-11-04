@@ -4,6 +4,38 @@ All notable changes to this project will be documented in this file.
 
 The format is based on "Keep a Changelog", and versioning adheres to Semantic Versioning (SemVer).
 
+## [26.10.0] - 2026-10-20
+### Added
+- Exposed column and waterfall chart creation and chart listing with series metadata through MCP.
+- Exposed chart plot-area solid and one-color gradient fills and line color and width formatting.
+- Exposed waterfall total inspection for all series points or a selected point, with total flags from both series and data-point APIs.
+
+### Changed
+- Aligned server versioning and Aspose.Words dependencies with 26.10.0.
+
+## [26.9.0] - 2026-10-08
+### Added
+- Exposed document comparison through MCP with opt-in list-definition comparison control.
+- Exposed timestamped digital signing through optional `timestamp_settings` for document signatures.
+
+### Changed
+- Aligned server versioning with Aspose.Words 26.9.0.
+
+## [26.8.0] - 2026-10-08
+### Added
+- Exposed XPS export through the advanced export MCP surface with `compression_level` control.
+- Exposed PDF digital signature details and timestamp settings through advanced PDF export options.
+
+### Changed
+- Aligned server versioning with Aspose.Words 26.8.0.
+
+## [26.7.0] - 2026-08-06
+### Added
+- Exposed `ListLevel.remove_tab_stop` through the existing list insertion MCP surface.
+
+### Changed
+- Aligned server versioning with Aspose.Words 26.7.0.
+
 ## [26.6.0] - 2026-06-22
 ### Added
 - Exposed `Document.remove_customizations` through the MCP protection surface for removing document toolbar and keyboard command customizations.
