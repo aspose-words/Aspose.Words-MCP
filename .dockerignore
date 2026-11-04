@@ -1,0 +1,26 @@
+# VCS and caches
+.git
+.gitignore
+**/__pycache__
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# License and private data (mounted at runtime only)
+*.lic
+license/
+data/
+
+# Editor, agent and docs not required inside the image
+.kilo/
+aliases/
+opencode.json
+AGENTS.md
+CHANGELOG.md
+README.md
+
+# Docker files themselves
+Dockerfile
+.dockerignore
+docker-compose.yml

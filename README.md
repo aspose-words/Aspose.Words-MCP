@@ -71,7 +71,7 @@ Supported MCP transports: `stdio`, `streamable-http`, `sse`.
 
 - `MCP_TRANSPORT` — `stdio` | `streamable-http` | `sse` (default `stdio`)
 - `MCP_HOST` — host address (default `0.0.0.0`)
-- `MCP_PORT` — port (default `8080`)
+- `MCP_PORT` — port (default `9110`)
 - `MCP_PATH` — HTTP path for `streamable-http` (default `/mcp`)
 - `MCP_SSE_PATH` — events path for `sse` (default `/sse`)
 - `LOG_LEVEL` — logging level (`INFO`, `DEBUG`, ...)
@@ -96,7 +96,7 @@ export ASPOSE_WORDS_LICENSE_PATH='/path/to/aspose.words.lic'
 ```bash
 export MCP_TRANSPORT=streamable-http   # or sse
 export MCP_HOST=0.0.0.0
-export MCP_PORT=8080
+export MCP_PORT=9110
 export MCP_PATH=/mcp                   # for streamable-http
 export MCP_SSE_PATH=/sse               # for sse
 aspose-words-mcp
