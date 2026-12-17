@@ -102,6 +102,7 @@ def _pdf_signature_hash_algorithm(value: Any) -> Any:
     text = str(value).strip().lower().replace('-', '_')
     normalized = text.replace('sha_', 'sha', 1)
     algorithms = {
+        'auto': aw.saving.PdfDigitalSignatureHashAlgorithm.AUTO,
         'sha256': aw.saving.PdfDigitalSignatureHashAlgorithm.SHA256,
         'sha384': aw.saving.PdfDigitalSignatureHashAlgorithm.SHA384,
         'sha512': aw.saving.PdfDigitalSignatureHashAlgorithm.SHA512,
@@ -112,7 +113,7 @@ def _pdf_signature_hash_algorithm(value: Any) -> Any:
     if normalized not in algorithms:
         raise ValueError(
             'Unsupported digital_signature.hash_algorithm: '
-            f'{value}. Expected one of: sha256, sha384, sha512, ripe_md160.'
+            f'{value}. Expected one of: auto, sha256, sha384, sha512, ripe_md160.'
         )
     return algorithms[normalized]
 
@@ -317,6 +318,17 @@ def export_advanced(
             'builder': lambda: _build_docling_opts(),
         },
     }
+    if 'comment_color' in opts:
+        if fmt_l != 'pdf':
+            raise ValueError('comment_color is supported only for PDF export')
+        color = opts['comment_color']
+        if not isinstance(color, str) or not color.strip():
+            raise ValueError('comment_color must be a non-empty string: by_author')
+        if color.strip().lower().replace('-', '_') != 'by_author':
+            raise ValueError(f'Unsupported comment_color: {color}. Expected by_author.')
+        layout = doc.layout_options
+        layout.revision_options.comment_color = aw.layout.RevisionColor.BY_AUTHOR
+        layout.comment_display_mode = aw.layout.CommentDisplayMode.SHOW_IN_BALLOONS
     spec = specs.get(fmt_l)
     if not spec:
         raise ValueError(f'Unsupported export format: {fmt}')

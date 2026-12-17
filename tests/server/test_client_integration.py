@@ -1054,3 +1054,88 @@ def test_merge_documents_with_and_without_new_page(mcp_client_config, result_fil
             )
 
     _run_and_assert_file(result_file_path, run_client)
+
+
+def test_tiled_texture_tools(mcp_client_config):
+    async def run_client():
+        async with _client_session(mcp_client_config) as client:
+            schemas = {tool.name: tool.input_schema for tool in await client.list_tools()}
+            for name, index in [
+                ('get_shape_texture', 'shape_index'),
+                ('set_shape_texture', 'shape_index'),
+                ('get_chart_plot_area_texture', 'chart_index'),
+            ]:
+                assert set(schemas[name]['required']) == {'doc_id', index}
+                assert schemas[name]['properties'][index]['type'] == 'integer'
+            texture = schemas['format_chart_plot_area']['properties']['texture']
+            assert texture['default'] is None
+            options = texture['anyOf'][0]
+            if '$ref' in options:
+                key = options['$ref'].split('/')[-1]
+                options = schemas['format_chart_plot_area']['$defs'][key]
+            assert options['type'] == 'object'
+            for field in ('preset_texture', 'texture_horizontal_scale', 'texture_vertical_scale'):
+                assert schemas['set_shape_texture']['properties'][field]['default'] is None
+                assert options['properties'][field]['default'] is None
+
+            doc_id = await _create_document_and_get_id(client)
+            path = _runtime_docx_path(doc_id)
+            doc = aw.Document()
+            builder = aw.DocumentBuilder(doc)
+            builder.insert_shape(aw.drawing.ShapeType.RECTANGLE, 100, 100)
+            builder.insert_chart(aw.drawing.charts.ChartType.COLUMN, 200, 150)
+            doc.save(str(path), aw.SaveFormat.DOCX)
+            shape = {'doc_id': doc_id, 'shape_index': 0}
+            chart = {'doc_id': doc_id, 'chart_index': 0}
+            before = path.read_bytes()
+            for name, args, message in [
+                ('get_shape_texture', {**shape, 'shape_index': True}, 'shape_index'),
+                (
+                    'set_shape_texture',
+                    {**shape, 'shape_index': -1, 'preset_texture': 'canvas'},
+                    'shape_index',
+                ),
+                ('get_chart_plot_area_texture', {**chart, 'chart_index': 1}, 'chart_index'),
+                (
+                    'set_shape_texture',
+                    {**shape, 'texture_horizontal_scale': True},
+                    'texture_horizontal_scale',
+                ),
+                (
+                    'format_chart_plot_area',
+                    {**chart, 'texture': {'texture_vertical_scale': True}},
+                    'texture_vertical_scale',
+                ),
+                (
+                    'format_chart_plot_area',
+                    {**chart, 'texture': {'texture_vertical_scale': 1}},
+                    'non-tiled',
+                ),
+                (
+                    'format_chart_plot_area',
+                    {**chart, 'texture': {'preset_texture': 'canvas'}, 'fill_color': '123456'},
+                    'texture cannot',
+                ),
+            ]:
+                with pytest.raises(ToolError, match=message):
+                    await client.call_tool(name, args)
+                assert path.read_bytes() == before
+            await client.call_tool('set_shape_texture', {**shape, 'preset_texture': ' Denim '})
+            state = (await client.call_tool('get_shape_texture', shape)).data
+            assert state == {
+                'textureTile': True,
+                'presetTexture': 'denim',
+                'textureHorizontalScale': 1,
+                'textureVerticalScale': 1,
+            }
+            await client.call_tool(
+                'format_chart_plot_area',
+                {**chart, 'texture': {'preset_texture': 'CANVAS', 'texture_horizontal_scale': 0.5}},
+            )
+            assert (await client.call_tool('get_chart_plot_area_texture', chart)).data == {
+                **state,
+                'presetTexture': 'canvas',
+                'textureHorizontalScale': 0.5,
+            }
+
+    asyncio.run(run_client())

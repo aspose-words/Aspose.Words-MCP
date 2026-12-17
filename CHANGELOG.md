@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on "Keep a Changelog", and versioning adheres to Semantic Versioning (SemVer).
 
+## [26.11.0] - 2026-12-17
+### Added
+- Exposed HWP and WordPerfect import as managed DOCX copies with automatic or explicit format selection.
+- Added `cleanup_document` to convert symbolic text to Unicode and selectively remove unused styles, duplicate styles, and unused lists.
+- Added tools to apply and inspect tiled texture fills on shapes and chart plot areas with independent horizontal and vertical scaling.
+- Added `"auto"` hash selection for PDF digital signatures and `"by_author"` coloring for comment balloons in advanced PDF export.
+
+### Changed
+- Aligned server versioning and Aspose.Words dependencies with 26.11.0.
+
 ## [26.10.0] - 2026-10-20
 ### Added
 - Exposed column and waterfall chart creation and chart listing with series metadata through MCP.

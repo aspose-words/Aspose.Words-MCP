@@ -4,10 +4,11 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 ## Overview
-**Aspose.Words MCP** is a FastMCP-based MCP server built on top of [Aspose.Words for Python via .NET](https://products.aspose.com/words/python-net/). It automates Microsoft Word document creation and editing and exposes operations as MCP tools that any MCP-compatible client can call. The server is aligned with Aspose.Words for Python via .NET `26.10.0`. Supported transports: `stdio`, `streamable-http`, `sse`.
+**Aspose.Words MCP** is a FastMCP-based MCP server built on top of [Aspose.Words for Python via .NET](https://products.aspose.com/words/python-net/). It automates Microsoft Word document creation and editing and exposes operations as MCP tools that any MCP-compatible client can call. The server is aligned with Aspose.Words for Python via .NET `26.11.0`. Supported transports: `stdio`, `streamable-http`, `sse`.
 
 ## Features
 
+- Import HWP and WordPerfect files as editable DOCX copies
 - Create documents; read/write text, headings, and paragraphs
 - Text replacement workflows, including optional run joining when needed
 - Text formatting (font, size, style, color, underline)
@@ -18,6 +19,8 @@
 - Footnotes and endnotes: add, convert, anchor-based operations, validation
 - Comments: get by author, by paragraph, all comments
 - Document properties: read/write (title, author, subject, keywords)
+- Document cleanup for symbolic fonts, styles, and lists
+- Shape formatting with tiled texture fills
 - Document comparison with revision output
 - Protection: protect/unprotect, partial editing restrictions
 - Digital signatures: sign documents with optional timestamp settings and inspect signature metadata
@@ -123,10 +126,12 @@ See full list and signatures in `mcp_server.py` (function `register_tools`) and 
 
 Main tool categories:
 
+- import and cleanup: `import_document`, `cleanup_document`
 - content/reading: create document, insert/delete/read text, headings, lists, HTML/Markdown
 - layout: pages, breaks, columns, headers/footers, page numbering
 - tables: create and format tables
-- charts: `add_chart_end`, `list_charts`, `format_chart_plot_area`, `get_waterfall_totals`
+- shapes: `set_shape_texture`, `get_shape_texture`
+- charts: `add_chart_end`, `list_charts`, `format_chart_plot_area`, `get_chart_plot_area_texture`, `get_waterfall_totals`
 - watermarks: watermarks
 - links/bookmarks: hyperlinks and bookmarks
 - properties: document properties
@@ -136,7 +141,15 @@ Main tool categories:
 - comments/notes: comments, footnotes/endnotes
 - export/render: export (including Docling, signed PDF, and XPS advanced export), page rendering
 
-Use `add_chart_end` with `chart_type="column"` or `"waterfall"`, a shared `categories` list, and series objects containing `name` and numeric `values` matching the categories. Waterfall series also require a matching `is_subtotal` boolean array. Use the zero-based `chartIndex` and `seriesIndex` values from `list_charts` to select charts and series. `format_chart_plot_area` accepts a solid `fill_color` or a one-color `gradient` object, plus optional `line_color` and `line_width_points`; colors use six-digit RGB hex, and omitted formatting fields retain their values. `get_waterfall_totals` inspects all points in the selected waterfall series, or a single zero-based `point_index`.
+Use `import_document` with a server-side file path to create a managed DOCX copy without changing the source. Omit `load_format` for automatic detection or specify `"hwp"` for HWP 5.0 binary files or `"word_perfect"` for WordPerfect 6.x or later. Use the returned `docId` for editing and export.
+
+Use `cleanup_document` with `symbolic_fonts=true` to convert Symbol and Wingdings text to Unicode. The `unused_styles`, `unused_builtin_styles`, `duplicate_style`, and `unused_lists` flags control style and list cleanup independently. All flags default to false.
+
+Use `add_chart_end` with `chart_type="column"` or `"waterfall"`, a shared `categories` list, and series objects containing `name` and numeric `values` matching the categories. Waterfall series also require a matching `is_subtotal` boolean array. Use the zero-based `chartIndex` and `seriesIndex` values from `list_charts` to select charts and series. `format_chart_plot_area` accepts one of `fill_color`, a one-color `gradient` object, or a `texture` object, plus optional `line_color` and `line_width_points`; colors use six-digit RGB hex, and omitted formatting fields retain their values. `get_waterfall_totals` inspects all points in the selected waterfall series, or a single zero-based `point_index`.
+
+Use `preset_texture` (e.g., `"canvas"`) with `set_shape_texture` or inside the chart's `texture` object. To resize an existing tiled fill, set `texture_horizontal_scale`, `texture_vertical_scale`, or both. Each scale must be a positive number.
+
+For PDF output with `export_base64_advanced`, set `comment_color` to `"by_author"` in `options` to display comment balloons colored by author. For signed PDFs, set `digital_signature.hash_algorithm` to `"auto"` or omit it for automatic hash selection.
 
 ## Example Workflow via an MCP Client
 

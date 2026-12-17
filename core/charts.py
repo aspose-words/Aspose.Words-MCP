@@ -6,6 +6,7 @@ import re
 import aspose.words as aw
 from aspose.pydrawing import Color
 
+from core.textures import apply_texture, inspect_texture
 from core.utils.docs_util import ensure_path
 
 _GRADIENT_STYLES = {
@@ -229,6 +230,11 @@ def _gradient_options(gradient: dict):
     )
 
 
+def get_chart_plot_area_texture(doc_id: str, chart_index: int) -> dict:
+    doc = aw.Document(str(ensure_path(doc_id)))
+    return inspect_texture(_select_chart(doc, chart_index).plot_area.format.fill)
+
+
 def format_chart_plot_area(
     doc_id: str,
     chart_index: int,
@@ -236,10 +242,13 @@ def format_chart_plot_area(
     gradient: dict | None = None,
     line_color: str | None = None,
     line_width_points: float | None = None,
+    texture: dict | None = None,
 ) -> None:
     path = ensure_path(doc_id)
     if fill_color is not None and gradient is not None:
         raise ValueError('fill_color and gradient cannot be specified together')
+    if texture is not None and (fill_color is not None or gradient is not None):
+        raise ValueError('texture cannot be specified together with fill_color or gradient')
     solid = _color(fill_color, 'fill_color') if fill_color is not None else None
     gradient_options = _gradient_options(gradient) if gradient is not None else None
     line = _color(line_color, 'line_color') if line_color is not None else None
@@ -250,6 +259,8 @@ def format_chart_plot_area(
     )
     doc = aw.Document(str(path))
     chart_format = _select_chart(doc, chart_index).plot_area.format
+    if texture is not None:
+        apply_texture(chart_format.fill, texture)
     if solid is not None:
         chart_format.fill.solid(solid)
     if gradient_options is not None:
@@ -260,5 +271,5 @@ def format_chart_plot_area(
         chart_format.stroke.weight = width
     if line is not None or width is not None:
         chart_format.stroke.visible = True
-    if any(value is not None for value in (solid, gradient_options, line, width)):
+    if any(value is not None for value in (solid, gradient_options, line, width, texture)):
         doc.save(str(path), aw.SaveFormat.DOCX)

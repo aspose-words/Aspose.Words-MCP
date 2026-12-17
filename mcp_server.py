@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Annotated, Optional
 
 from fastmcp import FastMCP
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from core import charts as _charts
 from core import comments as _comments
@@ -22,6 +22,7 @@ from core import reading as _reading
 from core import signatures as _signatures
 from core import styles as _styles
 from core import tables as _tables
+from core import textures as _textures
 from core import watermarks as _watermarks
 from core.store import document_store
 from core.utils import license as _license
@@ -62,6 +63,31 @@ def tool_create_document(name: Optional[str] = None):
     doc_id, fname = _io.create_document(name)
     _store_add_mapping(doc_id, fname)
     return {'docId': doc_id, 'name': fname}
+
+
+def tool_import_document(filename: str, load_format: Optional[str] = None):
+    doc_id, name = _io.import_from_file(filename, load_format=load_format)
+    _store_add_mapping(doc_id, name)
+    return {'docId': doc_id, 'name': name}
+
+
+def tool_cleanup_document(
+    doc_id: str,
+    symbolic_fonts: bool = False,
+    unused_styles: bool = False,
+    unused_lists: bool = False,
+    duplicate_style: bool = False,
+    unused_builtin_styles: bool = False,
+):
+    _io.cleanup_document(
+        doc_id=doc_id,
+        symbolic_fonts=symbolic_fonts,
+        unused_styles=unused_styles,
+        unused_lists=unused_lists,
+        duplicate_style=duplicate_style,
+        unused_builtin_styles=unused_builtin_styles,
+    )
+    return {}
 
 
 def tool_insert_text_end(doc_id: str, text: str):
@@ -323,6 +349,44 @@ def tool_get_waterfall_totals(
     }
 
 
+_ShapeIndex = Annotated[
+    int,
+    Field(
+        strict=True, description='Zero-based shape index in document order, including chart shapes'
+    ),
+]
+_TextureScale = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
+_PresetTexture = Annotated[str, Field(description='Preset texture name, such as canvas or denim')]
+
+
+class _TextureOptions(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    preset_texture: Optional[_PresetTexture] = None
+    texture_horizontal_scale: Optional[_TextureScale] = None
+    texture_vertical_scale: Optional[_TextureScale] = None
+
+
+def tool_get_shape_texture(doc_id: str, shape_index: int):
+    return _textures.get_shape_texture(doc_id, shape_index)
+
+
+def tool_set_shape_texture(
+    doc_id: str,
+    shape_index: int,
+    preset_texture: Optional[str] = None,
+    texture_horizontal_scale: Optional[float] = None,
+    texture_vertical_scale: Optional[float] = None,
+):
+    _textures.set_shape_texture(
+        doc_id, shape_index, preset_texture, texture_horizontal_scale, texture_vertical_scale
+    )
+    return {}
+
+
+def tool_get_chart_plot_area_texture(doc_id: str, chart_index: int):
+    return _charts.get_chart_plot_area_texture(doc_id, chart_index)
+
+
 def tool_format_chart_plot_area(
     doc_id: str,
     chart_index: int,
@@ -330,6 +394,7 @@ def tool_format_chart_plot_area(
     gradient: Optional[dict] = None,
     line_color: Optional[str] = None,
     line_width_points: Optional[float] = None,
+    texture: Optional[dict] = None,
 ):
     _charts.format_chart_plot_area(
         doc_id,
@@ -338,6 +403,7 @@ def tool_format_chart_plot_area(
         gradient=gradient,
         line_color=line_color,
         line_width_points=line_width_points,
+        texture=texture,
     )
     return {}
 
@@ -1161,6 +1227,28 @@ def register_tools() -> None:
     def create_document(name: Optional[str] = None):
         return tool_create_document(name)
 
+    @mcp.tool(description='Import a file as a managed DOCX copy and return its ID and name')
+    def import_document(filename: str, load_format: Optional[str] = None):
+        return tool_import_document(filename, load_format=load_format)
+
+    @mcp.tool(description='Clean up a document using the selected options')
+    def cleanup_document(
+        doc_id: str,
+        symbolic_fonts: Annotated[bool, Field(strict=True)] = False,
+        unused_styles: Annotated[bool, Field(strict=True)] = False,
+        unused_lists: Annotated[bool, Field(strict=True)] = False,
+        duplicate_style: Annotated[bool, Field(strict=True)] = False,
+        unused_builtin_styles: Annotated[bool, Field(strict=True)] = False,
+    ):
+        return tool_cleanup_document(
+            doc_id=doc_id,
+            symbolic_fonts=symbolic_fonts,
+            unused_styles=unused_styles,
+            unused_lists=unused_lists,
+            duplicate_style=duplicate_style,
+            unused_builtin_styles=unused_builtin_styles,
+        )
+
     @mcp.tool(description='Insert text at the end of the document')
     def insert_text_end(doc_id: str, text: str):
         return tool_insert_text_end(doc_id, text)
@@ -1330,6 +1418,31 @@ def register_tools() -> None:
             doc_id, chart_index, series_index=series_index, point_index=point_index
         )
 
+    @mcp.tool(description='Inspect the tiled texture fill of a shape')
+    def get_shape_texture(doc_id: str, shape_index: _ShapeIndex):
+        return tool_get_shape_texture(doc_id, shape_index)
+
+    @mcp.tool(description='Set a shape texture preset or scale an existing tiled fill')
+    def set_shape_texture(
+        doc_id: str,
+        shape_index: _ShapeIndex,
+        preset_texture: Optional[_PresetTexture] = None,
+        texture_horizontal_scale: Optional[_TextureScale] = None,
+        texture_vertical_scale: Optional[_TextureScale] = None,
+    ):
+        return tool_set_shape_texture(
+            doc_id, shape_index, preset_texture, texture_horizontal_scale, texture_vertical_scale
+        )
+
+    @mcp.tool(description='Inspect the tiled texture fill of a chart plot area')
+    def get_chart_plot_area_texture(
+        doc_id: str,
+        chart_index: Annotated[
+            int, Field(strict=True, description='Zero-based chartIndex from list_charts')
+        ],
+    ):
+        return tool_get_chart_plot_area_texture(doc_id, chart_index)
+
     @mcp.tool(description='Set fill and line formatting for a chart plot area')
     def format_chart_plot_area(
         doc_id: str,
@@ -1338,7 +1451,9 @@ def register_tools() -> None:
         ],
         fill_color: Annotated[
             Optional[str],
-            Field(description='RGB hex with optional #; mutually exclusive with gradient'),
+            Field(
+                description='RGB hex with optional #; mutually exclusive with gradient or texture'
+            ),
         ] = None,
         gradient: Annotated[
             Optional[dict],
@@ -1356,6 +1471,10 @@ def register_tools() -> None:
         line_width_points: Annotated[
             Optional[float], Field(strict=True, description='Positive finite line width in points')
         ] = None,
+        texture: Annotated[
+            Optional[_TextureOptions],
+            Field(description='Preset or scales. Excludes fill_color and gradient.'),
+        ] = None,
     ):
         return tool_format_chart_plot_area(
             doc_id,
@@ -1364,6 +1483,7 @@ def register_tools() -> None:
             gradient=gradient,
             line_color=line_color,
             line_width_points=line_width_points,
+            texture=texture.model_dump() if texture is not None else None,
         )
 
     @mcp.tool(description='Add a table at the end of the document')
