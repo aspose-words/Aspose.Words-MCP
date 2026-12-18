@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import List, Optional, Tuple
 
 import aspose.words as aw
@@ -19,14 +20,89 @@ def create_document(name: Optional[str] = None) -> Tuple[str, str]:
     return doc_id, name
 
 
-def import_from_file(filename: str) -> Tuple[str, str]:
-    src_path = Path(str(filename))
+def cleanup_document(
+    doc_id: str,
+    symbolic_fonts: bool = False,
+    unused_styles: bool = False,
+    unused_lists: bool = False,
+    duplicate_style: bool = False,
+    unused_builtin_styles: bool = False,
+) -> bool:
+    flags = {
+        'symbolic_fonts': symbolic_fonts,
+        'unused_styles': unused_styles,
+        'unused_lists': unused_lists,
+        'duplicate_style': duplicate_style,
+        'unused_builtin_styles': unused_builtin_styles,
+    }
+    for name, value in flags.items():
+        if not isinstance(value, bool):
+            raise ValueError(f'{name} must be a boolean')
+
+    path = ensure_path(doc_id)
+    if not any(flags.values()):
+        return True
+
+    doc = aw.Document(str(path))
+    options = aw.CleanupOptions()
+    options.symbolic_fonts = symbolic_fonts
+    options.unused_styles = unused_styles
+    options.unused_lists = unused_lists
+    options.duplicate_style = duplicate_style
+    options.unused_builtin_styles = unused_builtin_styles
+    doc.cleanup(options)
+    doc.save(str(path), aw.SaveFormat.DOCX)
+    return True
+
+
+def import_from_file(filename: str, load_format: Optional[str] = None) -> Tuple[str, str]:
+    if not str(filename).strip():
+        raise ValueError('filename must not be blank')
+    root = get_data_dir().resolve()
+    src_path = (root / filename).resolve()
+    if not src_path.is_relative_to(root):
+        raise ValueError('Source file must be inside the data directory')
     if not src_path.exists():
         raise FileNotFoundError(f'Source file not found: {filename}')
-    doc = aw.Document(str(src_path))
+    if not src_path.is_file():
+        raise ValueError(f'Source path is not a file: {filename}')
+
+    if load_format is None:
+        doc = aw.Document(str(src_path))
+        expected = {'.hwp': aw.LoadFormat.HWP, '.wpd': aw.LoadFormat.WORD_PERFECT}.get(
+            src_path.suffix.lower()
+        )
+    else:
+        key = (
+            load_format.strip().lower().replace('-', '_').replace(' ', '_')
+            if isinstance(load_format, str)
+            else ''
+        )
+        options = aw.loading.LoadOptions()
+        if key == 'hwp':
+            options.load_format = aw.LoadFormat.HWP
+        elif key == 'word_perfect':
+            options.load_format = aw.LoadFormat.WORD_PERFECT
+        else:
+            raise ValueError("load_format must be 'hwp', 'word_perfect' or omitted")
+        expected = options.load_format
+        doc = aw.Document(str(src_path), options)
+
+    # Aspose can detect another format even with an explicit load hint.
+    if expected is not None and doc.original_load_format != expected:
+        if expected == aw.LoadFormat.HWP:
+            raise ValueError('Expected an HWP 5.0 binary document')
+        raise ValueError('Expected a WordPerfect 6.x or later document')
+
     doc_id = str(uuid.uuid4())
     dst = docx_path(doc_id)
-    doc.save(str(dst), aw.SaveFormat.DOCX)
+    with NamedTemporaryFile(dir=dst.parent, delete=False) as temp:
+        temp_path = Path(temp.name)
+    try:
+        doc.save(str(temp_path), aw.SaveFormat.DOCX)
+        temp_path.replace(dst)
+    finally:
+        temp_path.unlink(missing_ok=True)
     return doc_id, src_path.name
 
 

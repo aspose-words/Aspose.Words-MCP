@@ -388,7 +388,13 @@ def test_chart_wrappers_forward_all_parameters(monkeypatch):
     assert srv.tool_format_chart_plot_area('doc', 4, None, gradient, '445566', 2) == {}
     assert calls.pop() == (
         ('doc', 4),
-        {'fill_color': None, 'gradient': gradient, 'line_color': '445566', 'line_width_points': 2},
+        {
+            'fill_color': None,
+            'gradient': gradient,
+            'line_color': '445566',
+            'line_width_points': 2,
+            'texture': None,
+        },
     )
 
 

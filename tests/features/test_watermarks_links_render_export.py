@@ -1,6 +1,8 @@
 import base64
 import datetime
 import json
+import re
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -158,9 +160,85 @@ def test_tool_export_base64_advanced_forwards_digital_signature_payload(monkeypa
     ]
 
 
+@pytest.fixture
+def pdf_signing_certificate(tmp_path):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.serialization import pkcs12
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, 'PDF signing test')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    path = tmp_path / 'signing.pfx'
+    # Use the PKCS12 profile supported by older platform importers for this throwaway key.
+    encryption = (
+        serialization.PrivateFormat.PKCS12.encryption_builder()
+        .key_cert_algorithm(pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC)
+        .hmac_hash(hashes.SHA1())  # noqa: S303 - legacy PKCS12 MAC for test import only
+        .build(b'test')
+    )
+    path.write_bytes(
+        pkcs12.serialize_key_and_certificates(b'test', key, certificate, None, encryption)
+    )
+    return {'certificate_path': str(path), 'certificate_password': 'test'}
+
+
+def test_pdf_signature_default_hash_is_auto():
+    import aspose.words as aw
+
+    assert (
+        aw.saving.PdfDigitalSignatureDetails().hash_algorithm
+        == aw.saving.PdfDigitalSignatureHashAlgorithm.AUTO
+    )
+
+
+def test_pdf_signature_rejects_wrong_password(pdf_signing_certificate):
+    import aspose.words as aw
+
+    # Prove that this same file imports before attributing a failure to the password.
+    aw.digitalsignatures.CertificateHolder.create(
+        pdf_signing_certificate['certificate_path'], pdf_signing_certificate['certificate_password']
+    )
+    doc_id = srv.tool_create_document('invalid-password.docx')['docId']
+    signature = pdf_signing_certificate | {
+        'certificate_password': 'wrong',
+        'hash_algorithm': 'auto',
+    }
+    with pytest.raises(RuntimeError, match=r'(?i)password'):
+        srv.tool_export_base64_advanced(doc_id, fmt='pdf', options={'digital_signature': signature})
+
+
+@pytest.mark.parametrize('algorithm', [{}, {'hash_algorithm': 'auto'}])
+def test_export_signed_pdf_auto_hash(pdf_signing_certificate, algorithm):
+    doc_id = srv.tool_create_document('sign.docx')['docId']
+    response = srv.tool_export_base64_advanced(
+        doc_id, fmt='pdf', options={'digital_signature': pdf_signing_certificate | algorithm}
+    )
+    assert response['mime'] == 'application/pdf'
+    assert response['ext'] == 'pdf'
+    pdf = base64.b64decode(response['base64'], validate=True)
+    assert pdf.startswith(b'%PDF-')
+    assert b'/ByteRange' in pdf
+    assert re.search(rb'/Contents\s*<30[0-9a-fA-F]+>', pdf)
+
+
 @pytest.mark.parametrize(
     'hash_algorithm,expected_hash',
     [
+        (None, None),
+        ('auto', 'auto-constant'),
+        (' AuTo ', 'auto-constant'),
         ('sha256', 'sha256-constant'),
         ('sha384', 'sha384-constant'),
         ('sha512', 'sha512-constant'),
@@ -193,6 +271,7 @@ def test_pdf_export_assigns_digital_signature_details_before_save(
         XPS = 'xps'
 
     class FakePdfDigitalSignatureHashAlgorithm:
+        AUTO = 'auto-constant'
         SHA256 = 'sha256-constant'
         SHA384 = 'sha384-constant'
         SHA512 = 'sha512-constant'
@@ -230,7 +309,8 @@ def test_pdf_export_assigns_digital_signature_details_before_save(
             assert save_options.digital_signature_details.signature_date == datetime.datetime(
                 2026, 10, 8, 12, 30, tzinfo=datetime.timezone.utc
             )
-            assert save_options.digital_signature_details.hash_algorithm == expected_hash
+            if expected_hash is not None:
+                assert save_options.digital_signature_details.hash_algorithm == expected_hash
             output.write(b'fake-pdf')
 
     fake_aw = SimpleNamespace(
@@ -257,7 +337,7 @@ def test_pdf_export_assigns_digital_signature_details_before_save(
                 'reason': 'Approval',
                 'location': 'Remote',
                 'signature_date': '2026-10-08T12:30:00Z',
-                'hash_algorithm': hash_algorithm,
+                **({'hash_algorithm': hash_algorithm} if hash_algorithm is not None else {}),
             }
         },
     )
@@ -269,7 +349,8 @@ def test_pdf_export_assigns_digital_signature_details_before_save(
     assert ('details:certificate_holder', holder) in events
     assert ('details:reason', 'Approval') in events
     assert ('details:location', 'Remote') in events
-    assert ('details:hash_algorithm', expected_hash) in events
+    hashes = [value for name, value in events if name == 'details:hash_algorithm']
+    assert hashes == ([] if expected_hash is None else [expected_hash])
     assert not [event for event in events if event[0] == 'timestamp']
 
 
@@ -366,9 +447,15 @@ def test_pdf_export_builds_digital_signature_timestamp_settings(
             'hash_algorithm must be a non-empty string',
         ),
         (
+            {'certificate_path': 'cert', 'hash_algorithm': '   '},
+            ValueError,
+            'hash_algorithm must be a non-empty string',
+        ),
+        (
             {'certificate_path': 'cert', 'hash_algorithm': 'sha1'},
             ValueError,
-            'Unsupported digital_signature.hash_algorithm',
+            'Unsupported digital_signature.hash_algorithm: sha1. '
+            'Expected one of: auto, sha256, sha384, sha512, ripe_md160',
         ),
         (
             {'certificate_path': 'cert', 'timestamp_settings': {}},
@@ -433,6 +520,7 @@ def test_pdf_digital_signature_validation_errors(
         pass
 
     class FakePdfDigitalSignatureHashAlgorithm:
+        AUTO = 'auto-constant'
         SHA256 = 'sha256-constant'
         SHA384 = 'sha384-constant'
         SHA512 = 'sha512-constant'
@@ -710,3 +798,105 @@ def test_xps_export_uses_explicit_aspose_api_references():
     assert 'aw.saving.CompressionLevel.SUPER_FAST' in export_source
     assert 'getattr(xps_opts' not in export_source
     assert 'hasattr(xps_opts' not in export_source
+
+
+def test_pdf_comment_balloon_colors_by_author():
+    import aspose.words as aw
+
+    from core.utils.docs_util import ensure_path
+
+    doc_id = srv.tool_create_document('review.docx')['docId']
+    path = ensure_path(doc_id)
+    doc = aw.Document()
+    builder = aw.DocumentBuilder(doc)
+    for index, author in enumerate(('Alice', 'Bob', 'Alice', 'Bob')):
+        if index == 3:
+            doc.start_track_revisions(author)
+        builder.write('sample')
+        comment = aw.Comment(doc, author, author[0], datetime.datetime(2026, 1, 1))
+        comment.set_text('note')
+        builder.current_paragraph.append_child(comment)
+        builder.writeln()
+    doc.stop_track_revisions()
+    doc.save(str(path))
+    original = path.read_bytes()
+    saved = aw.Document(str(path))
+    assert any(
+        revision.parent_node.get_ancestor(aw.NodeType.COMMENT) is not None
+        for revision in saved.revisions
+    )
+
+    response = srv.tool_export_base64_advanced(doc_id, 'pdf', {'comment_color': 'by_author'})
+    assert response['mime'] == 'application/pdf'
+    assert response['ext'] == 'pdf'
+    pdf = base64.b64decode(response['base64'], validate=True)
+    assert pdf.startswith(b'%PDF-')
+    assert path.read_bytes() == original
+
+    # Aspose draws each rounded balloon with an RGB fill and stroke before its label.
+    streams = re.findall(rb'stream\r?\n(.*?)endstream', pdf, re.DOTALL)
+    page = next(
+        data for s in streams if s.startswith(b'x') and b'Commented' in (data := zlib.decompress(s))
+    )
+    assert re.findall(rb'Commented \[([AB]\d)\]', page) == [b'A1', b'B2', b'A3', b'B4']
+    rgb = rb'[\d.]+ [\d.]+ [\d.]+'
+    fills = re.findall(rb'(' + rgb + rb') rg ' + rgb + rb' RG 0\.5 w', page)
+    assert len(fills) == 4
+    assert fills[0] != fills[1]
+    assert fills[:2] == fills[2:]
+
+
+@pytest.mark.parametrize('value', [None, False, 27, [], {}, '', '  ', 'red', 'auto'])
+def test_pdf_invalid_comment_color(value):
+    doc_id = srv.tool_create_document('invalid-color.docx')['docId']
+    with pytest.raises(ValueError, match=r'comment_color.*by_author'):
+        srv.tool_export_base64_advanced(doc_id, 'pdf', {'comment_color': value})
+
+
+@pytest.mark.parametrize('fmt', ['docx', 'xps', 'markdown'])
+def test_comment_color_requires_pdf(fmt):
+    doc_id = srv.tool_create_document('format.docx')['docId']
+    with pytest.raises(ValueError, match='comment_color is supported only for PDF'):
+        srv.tool_export_base64_advanced(doc_id, fmt, {'comment_color': 'by_author'})
+
+
+@pytest.mark.parametrize('color', [None, ' BY_AUTHOR ', 'By-Author'])
+def test_pdf_comment_layout_at_save_and_render_failure(monkeypatch, color):
+    import aspose.words as aw
+
+    from core import export
+
+    doc_id = srv.tool_create_document('layout.docx')['docId']
+    layout = SimpleNamespace(
+        revision_options=SimpleNamespace(comment_color=aw.layout.RevisionColor.BLUE),
+        comment_display_mode=aw.layout.CommentDisplayMode.HIDE,
+        enable_text_shaping=False,
+    )
+
+    def signature_details(payload):
+        details = aw.saving.PdfDigitalSignatureDetails()
+        details.reason = payload['reason']
+        return details
+
+    monkeypatch.setattr(export, 'build_pdf_digital_signature_details', signature_details)
+
+    def save(stream, options):
+        assert isinstance(options, aw.saving.PdfSaveOptions)
+        assert options.digital_signature_details.reason == 'Review'
+        assert layout.enable_text_shaping
+        if color is None:
+            assert layout.revision_options.comment_color == aw.layout.RevisionColor.BLUE
+            assert layout.comment_display_mode == aw.layout.CommentDisplayMode.HIDE
+        else:
+            assert layout.revision_options.comment_color == aw.layout.RevisionColor.BY_AUTHOR
+            assert layout.comment_display_mode == aw.layout.CommentDisplayMode.SHOW_IN_BALLOONS
+        raise RuntimeError('PDF rendering failed')
+
+    monkeypatch.setattr(
+        export.aw, 'Document', lambda path: SimpleNamespace(layout_options=layout, save=save)
+    )
+    options: dict = {'enable_text_shaping': True, 'digital_signature': {'reason': 'Review'}}
+    if color is not None:
+        options['comment_color'] = color
+    with pytest.raises(RuntimeError, match='PDF rendering failed'):
+        srv.tool_export_base64_advanced(doc_id, 'pdf', options)
