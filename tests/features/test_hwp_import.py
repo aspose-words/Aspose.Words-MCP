@@ -38,8 +38,8 @@ def managed_dir(tmp_path, monkeypatch):
         ('legacy.doc', WPD, 'Hello WordPerfect!', (None, ' Word-Perfect ', 'WORD PERFECT')),
     ],
 )
-def test_import_document_mcp(managed_dir, tmp_path, filename, content, expected_text, formats):
-    source = tmp_path / filename
+def test_import_document_mcp(managed_dir, filename, content, expected_text, formats):
+    source = managed_dir / filename
     source.write_bytes(content)
 
     async def run():
@@ -52,9 +52,8 @@ def test_import_document_mcp(managed_dir, tmp_path, filename, content, expected_
             ids = set()
             for fmt in formats:
                 args = {} if fmt is None else {'load_format': fmt}
-                result = await client.call_tool(
-                    'import_document', {'filename': str(source), **args}
-                )
+                path_arg = filename if fmt is None else str(source)
+                result = await client.call_tool('import_document', {'filename': path_arg, **args})
                 doc_id = result.data['docId']
                 assert doc_id and doc_id not in ids
                 ids.add(doc_id)
@@ -73,7 +72,20 @@ def test_import_document_mcp(managed_dir, tmp_path, filename, content, expected_
     asyncio.run(run())
 
 
-def test_import_errors_leave_store_empty(managed_dir, tmp_path):
+def test_import_rejects_external_paths(managed_dir, tmp_path):
+    outside = tmp_path / 'outside.hwp'
+    outside.write_bytes(HWP.read_bytes())
+    link = managed_dir / 'link.hwp'
+    link.symlink_to(outside)
+    for path in (outside, managed_dir / '..' / outside.name, link):
+        with pytest.raises(ValueError, match='data directory'):
+            srv.tool_import_document(str(path))
+    assert srv.document_store.size() == 0
+    assert list(managed_dir.iterdir()) == [link]
+
+
+def test_import_errors_leave_store_empty(managed_dir):
+    tmp_path = managed_dir
     bad = tmp_path / 'bad.hwp'
     bad.write_bytes(b'not a Hangul document')
     truncated = tmp_path / 'truncated.hwp'
@@ -102,8 +114,9 @@ def test_import_errors_leave_store_empty(managed_dir, tmp_path):
         ({'filename': str(truncated), 'load_format': 'hwp'}, 'corrupted'),
         ({'filename': str(other), 'load_format': 'hwp'}, 'Expected an HWP'),
     ]
+    sources = set(managed_dir.iterdir())
     cases.extend(
-        ({'filename': str(HWP), 'load_format': invalid}, 'load_format must be')
+        ({'filename': str(other), 'load_format': invalid}, 'load_format must be')
         for invalid in ('', '  ', 'hwpx')
     )
 
@@ -113,7 +126,7 @@ def test_import_errors_leave_store_empty(managed_dir, tmp_path):
                 with pytest.raises(ToolError, match=message):
                     await client.call_tool('import_document', args)
                 assert srv.document_store.size() == 0
-                assert not list(managed_dir.iterdir())
+                assert set(managed_dir.iterdir()) == sources
 
     asyncio.run(run())
     doc_id, name = io.import_from_file(str(other))
@@ -125,13 +138,13 @@ def test_import_errors_leave_store_empty(managed_dir, tmp_path):
     ('fmt', 'expected'),
     [('hwp', aw.LoadFormat.HWP), ('word_perfect', aw.LoadFormat.WORD_PERFECT)],
 )
-def test_import_save_failure(managed_dir, monkeypatch, tmp_path, fmt, expected):
-    source = tmp_path / 'source.doc'
+def test_import_save_failure(managed_dir, monkeypatch, fmt, expected):
+    source = managed_dir / 'source.doc'
     source.write_bytes(WPD if fmt == 'word_perfect' else HWP.read_bytes())
 
     class FailingDocument:
         def __init__(self, filename, options):
-            assert filename == str(source)
+            assert filename == str(source.resolve())
             assert options.load_format == expected
             self.original_load_format = expected
 
@@ -144,4 +157,4 @@ def test_import_save_failure(managed_dir, monkeypatch, tmp_path, fmt, expected):
     with pytest.raises(OSError, match='save failed'):
         srv.tool_import_document(str(source), fmt)
     assert srv.document_store.size() == 0
-    assert not list(managed_dir.iterdir())
+    assert list(managed_dir.iterdir()) == [source]

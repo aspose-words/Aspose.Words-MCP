@@ -58,7 +58,10 @@ def cleanup_document(
 def import_from_file(filename: str, load_format: Optional[str] = None) -> Tuple[str, str]:
     if not str(filename).strip():
         raise ValueError('filename must not be blank')
-    src_path = Path(str(filename))
+    root = get_data_dir().resolve()
+    src_path = (root / filename).resolve()
+    if not src_path.is_relative_to(root):
+        raise ValueError('Source file must be inside the data directory')
     if not src_path.exists():
         raise FileNotFoundError(f'Source file not found: {filename}')
     if not src_path.is_file():

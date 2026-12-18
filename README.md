@@ -141,7 +141,7 @@ Main tool categories:
 - comments/notes: comments, footnotes/endnotes
 - export/render: export (including Docling, signed PDF, and XPS advanced export), page rendering
 
-Use `import_document` with a server-side file path to create a managed DOCX copy without changing the source. Omit `load_format` for automatic detection or specify `"hwp"` for HWP 5.0 binary files or `"word_perfect"` for WordPerfect 6.x or later. Use the returned `docId` for editing and export.
+Use `import_document` with a file inside `DOCS_DATA_DIR` (default `./data`) to create a managed DOCX copy without changing the source. Relative paths start in that directory. Omit `load_format` for automatic detection or specify `"hwp"` for HWP 5.0 binary files or `"word_perfect"` for WordPerfect 6.x or later. Use the returned `docId` for editing and export.
 
 Use `cleanup_document` with `symbolic_fonts=true` to convert Symbol and Wingdings text to Unicode. The `unused_styles`, `unused_builtin_styles`, `duplicate_style`, and `unused_lists` flags control style and list cleanup independently. All flags default to false.
 
