@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on "Keep a Changelog", and versioning adheres to Semantic Versioning (SemVer).
 
+## [26.12.0] - 2026-12-21
+### Added
+- Added ODT import with automatic or explicit format selection, including password-protected files and content from signed files.
+- Added `remove_information` to `cleanup_document` for selective removal of comments, revisions, metadata, custom XML, headers, footers, watermarks, hidden text, and hidden shapes.
+- Added optional Flesch Reading Ease and Flesch–Kincaid Grade Level scores to `stats`.
+- Added embedded or external WOFF and TTF web fonts to advanced SVG export and single-page SVG rendering.
+
+### Changed
+- Improved preservation of section borders, list numbering, indentation, and tab stops when importing Word-generated HTML.
+- Improved PDF export of EMF+ path gradients with vector shading.
+- Improved page rendering of justified text, line breaks, tabs, underlines, and Roman numeral fonts.
+- Aligned server versioning and Aspose.Words dependencies with 26.12.0.
+
 ## [26.11.0] - 2026-12-17
 ### Added
 - Exposed HWP and WordPerfect import as managed DOCX copies with automatic or explicit format selection.

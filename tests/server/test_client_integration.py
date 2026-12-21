@@ -1139,3 +1139,173 @@ def test_tiled_texture_tools(mcp_client_config):
             }
 
     asyncio.run(run_client())
+
+
+def _assert_svg_fonts(result, font, magic, embedded, whole_document):
+    import re
+
+    assert result['mime'] == 'image/svg+xml'
+    assert result['ext'] == 'svg'
+    svg = base64.b64decode(result['base64']).decode()
+    assert '<text' in svg and '@font-face' in svg
+    assert 'SecondMarker' in svg
+    assert ('FirstMarker' in svg) == whole_document
+    urls = re.findall(r"url\('([^']+)'\)", svg)
+    assert urls
+    if embedded:
+        assert 'resources' not in result
+        assert all(u.startswith('data:') and ';base64,' in u for u in urls)
+        payloads = [u.split(',', 1)[1] for u in urls]
+    else:
+        files = {r['name']: r['base64'] for r in result['resources']}
+        assert set(files) == set(urls)
+        assert all(re.fullmatch(rf'fonts/\w+\.{font}', u) for u in urls)
+        payloads = list(files.values())
+    for payload in payloads:
+        assert base64.b64decode(payload, validate=True).startswith(magic)
+
+
+@pytest.mark.parametrize('tool', ['render_page_base64', 'export_base64_advanced'])
+@pytest.mark.parametrize('by_filename', [False, True])
+def test_svg_web_fonts_mcp(monkeypatch, tool, by_filename):
+    from fastmcp import FastMCP
+
+    import mcp_server as srv
+    from aliases.filename_alias_tools import build_alias_functions, register_alias_tools
+    from core.utils import docs_util
+
+    monkeypatch.setattr(srv, 'mcp', FastMCP('SVG export'))
+    srv.register_tools()
+    aliases = build_alias_functions(lambda: docs_util, srv.document_store)
+    register_alias_tools(srv.mcp, aliases)
+    created = srv.tool_create_document(f'multipage-{tool}-{by_filename}.docx')
+    doc = aw.Document()
+    builder = aw.DocumentBuilder(doc)
+    builder.font.name = 'Arial'
+    builder.write('FirstMarker')
+    builder.insert_break(aw.BreakType.PAGE_BREAK)
+    builder.write('SecondMarker')
+    doc.save(str(docs_util.ensure_path(created['docId'])))
+
+    async def run():
+        async with Client(srv.mcp) as client:
+            schemas = {tool.name: tool.input_schema for tool in await client.list_tools()}
+            name = f'file_{tool}' if by_filename else tool
+            identity = (
+                {'filename': created['name']} if by_filename else {'doc_id': created['docId']}
+            )
+            schema = schemas[name]
+            assert 'options' not in schema['required']
+            options = schema['properties']['options']
+            assert options['default'] is None
+            assert any(v['type'] == 'object' for v in options['anyOf'])
+            args = {**identity, 'fmt': 'svg'}
+            if tool == 'render_page_base64':
+                args['page_index'] = 1
+            for font, magic in [('woff', b'wOFF'), ('ttf', b'\x00\x01\x00\x00')]:
+                for embedded in (True, False):
+                    args['options'] = {
+                        'text_output_mode': ' Use-Web-Fonts ',
+                        'font_format': f' {font.upper()} ',
+                        'export_embedded_fonts': embedded,
+                    }
+                    result = (await client.call_tool(name, args)).data
+                    _assert_svg_fonts(
+                        result, font, magic, embedded, tool == 'export_base64_advanced'
+                    )
+
+    asyncio.run(run())
+
+
+def test_stats_readability(mcp_client_config):
+    async def run_client():
+        async with _client_session(mcp_client_config) as client:
+            tools = {tool.name: tool for tool in await client.list_tools()}
+            schema = tools['stats'].input_schema
+            assert schema['required'] == ['doc_id']
+            flag = schema['properties']['include_readability']
+            assert flag['type'] == 'boolean'
+            assert flag['default'] is False
+
+            doc_id = await _create_document_and_get_id(client)
+            args = {'doc_id': doc_id, 'include_readability': True}
+            with pytest.raises(ToolError, match='non-finite readability scores'):
+                await client.call_tool('stats', args)
+            with pytest.raises(ToolError, match='Document missing-stats not found'):
+                await client.call_tool('stats', {**args, 'doc_id': 'missing-stats'})
+            for invalid in ['', 'true', 1]:
+                with pytest.raises(ToolError, match='include_readability'):
+                    await client.call_tool('stats', {**args, 'include_readability': invalid})
+
+            await client.call_tool('add_paragraph', {'doc_id': doc_id, 'text': 'The sun rose.'})
+            counts = (await client.call_tool('stats', {'doc_id': doc_id})).data
+            assert set(counts) == {'words', 'paragraphs', 'pages'}
+            assert all(type(value) is int for value in counts.values())
+            result = (await client.call_tool('stats', args)).data
+            scores = aw.Document(str(_runtime_docx_path(doc_id))).readability_statistics
+            assert json.loads(json.dumps(result, allow_nan=False)) == {
+                **counts,
+                'readability': {
+                    'flesch_reading_easy': scores.flesch_reading_easy,
+                    'flesch_kincaid_grade_level': scores.flesch_kincaid_grade_level,
+                },
+            }
+
+    asyncio.run(run_client())
+
+
+def test_import_encrypted_and_signed_odt(mcp_client_config):
+    directory = Path(os.environ['DOCS_DATA_DIR'])
+    fixtures = Path(__file__).parents[1] / 'fixtures'
+    password = ' key with spaces '
+
+    def managed_files():
+        return set(directory.iterdir())
+
+    async def run():
+        async with _client_session(mcp_client_config) as client:
+            tools = await client.list_tools()
+            schema = next(t.input_schema for t in tools if t.name == 'import_document')
+            assert schema['required'] == ['filename']
+            for field in ('load_format', 'password'):
+                prop = schema['properties'][field]
+                assert prop['default'] is None
+                assert {item['type'] for item in prop['anyOf']} == {'string', 'null'}
+
+            for filename, text, options in [
+                ('signed.odt', 'Signed ODT content', {}),
+                ('encrypted.odt', 'Protected ODT content', {'password': password}),
+            ]:
+                source = directory / filename
+                original = (fixtures / filename).read_bytes()
+                source.write_bytes(original)
+                if filename == 'signed.odt':
+                    signatures = aw.Document(str(source)).digital_signatures
+                    assert signatures.count == 1 and signatures.is_valid
+                for hint in ({}, {'load_format': ' OdT '}):
+                    args = {'filename': filename, **options, **hint}
+                    result = await client.call_tool('import_document', args)
+                    doc_id = result.data['docId']
+                    assert result.data == {'docId': doc_id, 'name': filename}
+                    doc = aw.Document(str(_runtime_docx_path(doc_id)))
+                    assert doc.original_load_format == aw.LoadFormat.DOCX
+                    assert any(
+                        text in run.get_text() and run.as_run().font.bold
+                        for run in doc.get_child_nodes(aw.NodeType.RUN, True)
+                    )
+                    assert source.read_bytes() == original
+
+            before = managed_files()
+            encrypted = directory / 'encrypted.odt'
+            for args, message in [
+                ({}, 'password is not set'),
+                ({'password': 'wrong-secret', 'load_format': 'odt'}, 'password is incorrect'),
+                ({'password': '  '}, 'password must be a non-blank string'),
+            ]:
+                with pytest.raises(ToolError, match=message) as error:
+                    await client.call_tool('import_document', {'filename': encrypted.name, **args})
+                assert 'wrong-secret' not in str(error.value)
+                assert managed_files() == before
+                assert encrypted.read_bytes() == (fixtures / encrypted.name).read_bytes()
+
+    asyncio.run(run())

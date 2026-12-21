@@ -65,8 +65,10 @@ def tool_create_document(name: Optional[str] = None):
     return {'docId': doc_id, 'name': fname}
 
 
-def tool_import_document(filename: str, load_format: Optional[str] = None):
-    doc_id, name = _io.import_from_file(filename, load_format=load_format)
+def tool_import_document(
+    filename: str, load_format: Optional[str] = None, password: Optional[str] = None
+):
+    doc_id, name = _io.import_from_file(filename, load_format=load_format, password=password)
     _store_add_mapping(doc_id, name)
     return {'docId': doc_id, 'name': name}
 
@@ -78,6 +80,7 @@ def tool_cleanup_document(
     unused_lists: bool = False,
     duplicate_style: bool = False,
     unused_builtin_styles: bool = False,
+    remove_information: list[str] | None = None,
 ):
     _io.cleanup_document(
         doc_id=doc_id,
@@ -86,6 +89,7 @@ def tool_cleanup_document(
         unused_lists=unused_lists,
         duplicate_style=duplicate_style,
         unused_builtin_styles=unused_builtin_styles,
+        remove_information=remove_information,
     )
     return {}
 
@@ -709,16 +713,20 @@ def tool_insert_hyperlink_at_paragraph(
     return {}
 
 
-def tool_render_page_base64(doc_id: str, page_index: int = 0, fmt: str = 'png', dpi: int = 150):
-    data, mime, ext = _export.render_page(doc_id, page_index=page_index, fmt=fmt, dpi=dpi)
-    b64 = base64.b64encode(data).decode('utf-8')
-    return {'base64': b64, 'mime': mime, 'ext': ext}
+def tool_render_page_base64(
+    doc_id: str,
+    page_index: int = 0,
+    fmt: str = 'png',
+    dpi: int = 150,
+    options: Optional[dict] = None,
+):
+    return _export.base64_response(
+        _export.render_page(doc_id, page_index=page_index, fmt=fmt, dpi=dpi, options=options)
+    )
 
 
 def tool_export_base64_advanced(doc_id: str, fmt: str, options: Optional[dict] = None):
-    data, mime, ext = _export.export_advanced(doc_id, fmt=fmt, options=options)
-    b64 = base64.b64encode(data).decode('utf-8')
-    return {'base64': b64, 'mime': mime, 'ext': ext}
+    return _export.base64_response(_export.export_advanced(doc_id, fmt=fmt, options=options))
 
 
 def tool_format_text(
@@ -948,8 +956,8 @@ def tool_save_as_new(doc_id: str, name: str, fmt: str = 'docx'):
     return {'docId': new_id, 'name': new_name}
 
 
-def tool_stats(doc_id: str):
-    return _reading.stats(doc_id)
+def tool_stats(doc_id: str, include_readability: bool = False):
+    return _reading.stats(doc_id, include_readability=include_readability)
 
 
 def tool_delete_document(doc_id: str):
@@ -1228,8 +1236,10 @@ def register_tools() -> None:
         return tool_create_document(name)
 
     @mcp.tool(description='Import a file as a managed DOCX copy and return its ID and name')
-    def import_document(filename: str, load_format: Optional[str] = None):
-        return tool_import_document(filename, load_format=load_format)
+    def import_document(
+        filename: str, load_format: Optional[str] = None, password: Optional[str] = None
+    ):
+        return tool_import_document(filename, load_format=load_format, password=password)
 
     @mcp.tool(description='Clean up a document using the selected options')
     def cleanup_document(
@@ -1239,6 +1249,16 @@ def register_tools() -> None:
         unused_lists: Annotated[bool, Field(strict=True)] = False,
         duplicate_style: Annotated[bool, Field(strict=True)] = False,
         unused_builtin_styles: Annotated[bool, Field(strict=True)] = False,
+        remove_information: Annotated[
+            list[str] | None,
+            Field(
+                description=(
+                    'Categories to remove. REVISIONS accepts edits and stops tracking. '
+                    'Use NONE alone. Supported names include '
+                    + ', '.join(_io.DOCUMENT_INFORMATION_TYPES)
+                )
+            ),
+        ] = None,
     ):
         return tool_cleanup_document(
             doc_id=doc_id,
@@ -1247,6 +1267,7 @@ def register_tools() -> None:
             unused_lists=unused_lists,
             duplicate_style=duplicate_style,
             unused_builtin_styles=unused_builtin_styles,
+            remove_information=remove_information,
         )
 
     @mcp.tool(description='Insert text at the end of the document')
@@ -1828,8 +1849,8 @@ def register_tools() -> None:
         return tool_save_as_new(doc_id, name, fmt=fmt)
 
     @mcp.tool(description='Get document statistics (pages, words, etc.)')
-    def stats(doc_id: str):
-        return tool_stats(doc_id)
+    def stats(doc_id: str, include_readability: Annotated[bool, Field(strict=True)] = False):
+        return tool_stats(doc_id, include_readability=include_readability)
 
     @mcp.tool(description='Delete a document from the store')
     def delete_document(doc_id: str):
@@ -2152,8 +2173,16 @@ def register_tools() -> None:
         return tool_insert_hyperlink_at_paragraph(doc_id, paragraph_index, text, target, external)
 
     @mcp.tool(description='Render a document page to an image/base64')
-    def render_page_base64(doc_id: str, page_index: int = 0, fmt: str = 'png', dpi: int = 150):
-        return tool_render_page_base64(doc_id, page_index=page_index, fmt=fmt, dpi=dpi)
+    def render_page_base64(
+        doc_id: str,
+        page_index: int = 0,
+        fmt: str = 'png',
+        dpi: int = 150,
+        options: Optional[dict] = None,
+    ):
+        return tool_render_page_base64(
+            doc_id, page_index=page_index, fmt=fmt, dpi=dpi, options=options
+        )
 
     @mcp.tool(description='Advanced export with additional format options')
     def export_base64_advanced(doc_id: str, fmt: str, options: Optional[dict] = None):

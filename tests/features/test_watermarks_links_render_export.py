@@ -1,10 +1,13 @@
 import base64
 import datetime
+import io
 import json
 import re
 import zlib
 from pathlib import Path
+from struct import pack
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 
@@ -327,7 +330,7 @@ def test_pdf_export_assigns_digital_signature_details_before_save(
     monkeypatch.setattr(_export, 'aw', fake_aw)
     monkeypatch.setattr(_export, 'ensure_path', lambda doc_id: source_path)
 
-    data, mime, ext = _export.export_advanced(
+    result = _export.export_advanced(
         'doc-id',
         fmt='pdf',
         options={
@@ -342,6 +345,8 @@ def test_pdf_export_assigns_digital_signature_details_before_save(
         },
     )
 
+    assert len(result) == 3
+    data, mime, ext = result
     assert data == b'fake-pdf'
     assert mime == 'application/pdf'
     assert ext == 'pdf'
@@ -719,10 +724,12 @@ def test_xps_export_assigns_compression_level_before_save(
     monkeypatch.setattr(_export, 'aw', fake_aw)
     monkeypatch.setattr(_export, 'ensure_path', lambda doc_id: tmp_path / f'{doc_id}.docx')
 
-    data, mime, ext = _export.export_advanced(
+    result = _export.export_advanced(
         'doc-1', fmt='xps', options={'compression_level': compression_level}
     )
 
+    assert len(result) == 3
+    data, mime, ext = result
     assert data == b'fake-xps'
     assert mime == 'application/vnd.ms-xpsdocument'
     assert ext == 'xps'
@@ -798,6 +805,92 @@ def test_xps_export_uses_explicit_aspose_api_references():
     assert 'aw.saving.CompressionLevel.SUPER_FAST' in export_source
     assert 'getattr(xps_opts' not in export_source
     assert 'hasattr(xps_opts' not in export_source
+
+
+def _path_gradient_emf():
+    """Draw one square with an EMF+ PathGradientBrush and no bitmap fallback."""
+
+    def record(kind, flags=0, data=b''):
+        return pack('<HHII', kind, flags, 12 + len(data), len(data)) + data
+
+    version = 0xDBC01002
+    # MS-EMFPLUS 2.2.2.29. Clamp the gradient from a red center to a blue boundary.
+    boundary = [(0, 0), (200, 0), (200, 200), (0, 200), (0, 0)]
+    brush = (
+        pack('<II', version, 3)  # BrushTypePathGradient
+        + pack('<IIIff', 0, 4, 0xFFFF0000, 100, 100)
+        + pack('<II', 1, 0xFF0000FF)
+        + pack('<I', len(boundary))
+        + b''.join(pack('<ff', *point) for point in boundary)
+    )
+    records = (
+        record(0x4001, 0, pack('<4I', version, 0, 96, 96))  # Header
+        + record(0x4008, 0x0100, brush)  # Object, brush ID 0
+        + record(0x400A, 0, pack('<II4f', 0, 1, 0, 0, 200, 200))  # FillRects
+        + record(0x4002)  # EndOfFile
+    )
+    # Wrap the EMF+ records in a single EMR_COMMENT between EMR_HEADER and EMR_EOF.
+    comment = pack('<III', 70, 16 + len(records), 4 + len(records)) + b'EMF+' + records
+    eof = pack('<5I', 14, 20, 0, 0, 20)
+    header = (
+        pack('<II', 1, 88)
+        + pack('<8i', 0, 0, 200, 200, 0, 0, 5292, 5292)
+        + pack('<4sIII', b' EMF', 0x10000, 88 + len(comment) + len(eof), 3)
+        + pack('<4I', 1, 0, 0, 0)
+        + pack('<4I', 960, 960, 254, 254)
+    )
+    return header + comment + eof
+
+
+@pytest.mark.parametrize('route', ['ordinary', 'advanced', 'filename'])
+def test_pdf_vector_path_gradient(route):
+    import aspose.words as aw
+
+    from aliases.filename_alias_tools import build_alias_functions
+    from core.utils import docs_util
+
+    created = srv.tool_create_document(f'gradient-{route}.docx')
+    doc_id = created['docId']
+    path = docs_util.ensure_path(doc_id)
+    doc = aw.Document()
+    gradient = _path_gradient_emf()
+    aw.DocumentBuilder(doc).insert_image(io.BytesIO(gradient))
+    doc.save(str(path))
+    with ZipFile(path) as package:
+        assert package.read('word/media/image1.emf') == gradient
+
+    if route == 'ordinary':
+        response = srv.tool_export_base64(doc_id, 'pdf')
+    elif route == 'advanced':
+        response = srv.tool_export_base64_advanced(doc_id, 'pdf', {})
+    else:
+        aliases = build_alias_functions(lambda: docs_util, srv.document_store)
+        response = aliases['file_export_base64_advanced'](
+            created['name'], 'PDF', {'enable_text_shaping': True}
+        )
+
+    assert set(response) == {'base64', 'mime', 'ext'}
+    assert response['mime'] == 'application/pdf'
+    assert response['ext'] == 'pdf'
+    pdf = base64.b64decode(response['base64'], validate=True)
+    assert pdf.startswith(b'%PDF-')
+
+    # Follow the single page's paint operation to its resource. A tiling pattern
+    # that paints an image also uses scn, but is not a shading pattern.
+    objects = dict(re.findall(rb'(\d+) 0 obj\s*(.*?)endobj', pdf, re.DOTALL))
+    (page,) = (obj for obj in objects.values() if re.search(rb'/Type/Page\b', obj))
+    (contents,) = re.findall(rb'/Contents (\d+) 0 R', page)
+    stream = objects[contents].split(b'stream', 1)[1].lstrip(b'\r\n')
+    commands = zlib.decompress(stream) if b'/FlateDecode' in objects[contents] else stream
+    name, operator = re.findall(rb'/(\w+) (scn|sh)\b', commands)[0]
+    resource = b'Pattern' if operator == b'scn' else b'Shading'
+    (ref,) = re.findall(rb'/' + resource + rb'<</' + name + rb' (\d+) 0 R', page)
+    if operator == b'scn':
+        assert re.search(rb'\bscn\b[\d. mlh-]+f', commands)
+        assert b'/PatternType 2' in objects[ref]
+        assert b'/Shading' in objects[ref]
+    else:
+        assert b'/ShadingType' in objects[ref]
 
 
 def test_pdf_comment_balloon_colors_by_author():
@@ -900,3 +993,304 @@ def test_pdf_comment_layout_at_save_and_render_failure(monkeypatch, color):
         options['comment_color'] = color
     with pytest.raises(RuntimeError, match='PDF rendering failed'):
         srv.tool_export_base64_advanced(doc_id, 'pdf', options)
+
+
+@pytest.fixture
+def svg_doc():
+    did = srv.tool_create_document('svg-web-fonts.docx')['docId']
+    srv.tool_add_paragraph(did, 'Selectable')
+    return did
+
+
+@pytest.mark.parametrize('tool', [srv.tool_render_page_base64, srv.tool_export_base64_advanced])
+def test_svg_defaults(svg_doc, tool):
+    plain = tool(svg_doc, fmt='svg')
+    assert set(plain) == {'base64', 'mime', 'ext'}
+    assert b'@font-face' not in base64.b64decode(plain['base64'])
+    web = tool(svg_doc, fmt='svg', options={'text_output_mode': 'use_web_fonts'})
+    assert web['resources']
+    for resource in web['resources']:
+        assert resource['name'].endswith('.woff')
+        assert base64.b64decode(resource['base64']).startswith(b'wOFF')
+
+
+@pytest.mark.parametrize(
+    'options,message',
+    [
+        ([], 'options must be an object'),
+        ({'font_format': 'woff'}, 'require text_output_mode'),
+        ({'export_embedded_fonts': False}, 'require text_output_mode'),
+        *[
+            ({'text_output_mode': v}, 'text_output_mode must be use_web_fonts')
+            for v in (' ', 'other', None, 1)
+        ],
+        *[
+            (
+                {'text_output_mode': 'use_web_fonts', 'font_format': v},
+                'font_format must be woff or ttf',
+            )
+            for v in (' ', 'woff2', None, 1)
+        ],
+        *[
+            (
+                {'text_output_mode': 'use_web_fonts', 'export_embedded_fonts': v},
+                'export_embedded_fonts must be a boolean',
+            )
+            for v in ('', 'false', 0, 1, None)
+        ],
+    ],
+)
+def test_invalid_svg_options(svg_doc, options, message):
+    for tool in (srv.tool_render_page_base64, srv.tool_export_base64_advanced):
+        with pytest.raises(ValueError, match=message):
+            tool(svg_doc, fmt='svg', options=options)
+
+
+def test_svg_format_and_page_errors(svg_doc):
+    for tool, fmt in [
+        (srv.tool_render_page_base64, 'png'),
+        (srv.tool_export_base64_advanced, 'pdf'),
+    ]:
+        for key in ('text_output_mode', 'export_embedded_fonts', 'font_format'):
+            with pytest.raises(ValueError, match=f'{key} is supported only for SVG'):
+                tool(svg_doc, fmt=fmt, options={key: True})
+        with pytest.raises(ValueError, match=r'Unsupported .* format: bad'):
+            tool(svg_doc, fmt='bad')
+    with pytest.raises(RuntimeError, match='Page index is out of range'):
+        srv.tool_render_page_base64(
+            svg_doc, page_index=9, fmt='svg', options={'text_output_mode': 'use_web_fonts'}
+        )
+
+
+def test_svg_resource_isolation_and_cleanup():
+    from core import export
+
+    folders = []
+
+    def save(stream, options):
+        folder = Path(options.resources_folder)
+        folders.append(folder)
+        assert options.export_embedded_images
+        assert options.resources_folder_alias == 'fonts'
+        (folder / 'unrelated.woff').write_bytes(b'unrelated')
+        if len(folders) == 2:
+            raise RuntimeError('save failed')
+        (folder / 'font001.woff').write_bytes(b'font')
+        stream.write(b"<style>@font-face {src:url('fonts/font001.woff')}</style>")
+
+    doc = SimpleNamespace(save=save)
+    options = {'text_output_mode': 'use_web_fonts'}
+    result = export._save_svg(doc, options)
+    assert len(result) == 4 and result[3] == {'fonts/font001.woff': b'font'}
+    with pytest.raises(RuntimeError, match='save failed'):
+        export._save_svg(doc, options)
+    assert len(set(folders)) == 2
+    assert all(not folder.exists() for folder in folders)
+
+
+def _png_rows(raw):
+    # Decode the red channel of Aspose's non-interlaced RGBA PNG. The fixture
+    # is monochrome, so one channel suffices for the ink masks.
+    assert raw[:8] == b'\x89PNG\r\n\x1a\n'
+    assert raw[24:29] == bytes([8, 6, 0, 0, 0])
+    width = int.from_bytes(raw[16:20], 'big')
+    data = bytearray()
+    offset = 8
+    while offset < len(raw):
+        size = int.from_bytes(raw[offset : offset + 4], 'big')
+        if raw[offset + 4 : offset + 8] == b'IDAT':
+            data.extend(raw[offset + 8 : offset + 8 + size])
+        offset += 12 + size
+    pixels = zlib.decompress(data)
+    stride = 4 * width + 1
+    rows = []
+    above = bytes(width)
+    for offset in range(0, len(pixels), stride):
+        mode = pixels[offset]
+        row = bytearray(pixels[offset + 1 : offset + stride : 4])
+        assert mode in range(5)
+        if mode:
+            left = corner = 0
+            for x, up in enumerate(above):
+                if mode == 1:
+                    delta = left
+                elif mode == 2:
+                    delta = up
+                elif mode == 3:
+                    delta = (left + up) // 2
+                else:
+                    # PNG Paeth predictor, with ties resolved left, up, then corner.
+                    estimate = left + up - corner
+                    delta = min((left, up, corner), key=lambda v: abs(estimate - v))
+                left = row[x] = (row[x] + delta) % 256
+                corner = up
+        rows.append(row)
+        above = row
+    return rows
+
+
+@pytest.fixture
+def layout_document(request):
+    import aspose.words as aw
+
+    from core.utils import docs_util
+
+    available = {
+        font.font_family_name
+        for source in aw.fonts.FontSettings.default_instance.get_fonts_sources()
+        for font in source.get_available_fonts()
+    }
+    for mono, serif, sans in [
+        ('Courier New', 'Times New Roman', 'Arial'),
+        ('Liberation Mono', 'Liberation Serif', 'Liberation Sans'),
+    ]:
+        if {mono, serif, sans} <= available:
+            break
+    else:
+        pytest.skip(
+            'Layout regression requires Courier New, Times New Roman and Arial or Liberation fonts'
+        )
+
+    created = srv.tool_create_document(f'{request.node.name}.docx')
+    doc = aw.Document()
+    builder = aw.DocumentBuilder(doc)
+    page = builder.page_setup
+    page.page_width = 384
+    page.page_height = 648
+    page.left_margin = page.right_margin = 72
+    page.top_margin = 108
+    page.bottom_margin = 36
+    builder.insert_break(aw.BreakType.PAGE_BREAK)
+    paragraph = builder.paragraph_format
+    paragraph.space_after = paragraph.space_before = 0
+    paragraph.line_spacing_rule = aw.LineSpacingRule.EXACTLY
+    paragraph.line_spacing = 36
+
+    # At 20 pt each monospaced character occupies 12 of the 240 available points.
+    builder.font.name = mono
+    builder.font.size = 20
+    paragraph.alignment = aw.ParagraphAlignment.JUSTIFY
+    builder.writeln('HHHHH HHHHH HHHHH HHHHH')
+    paragraph.alignment = aw.ParagraphAlignment.LEFT
+    paragraph.tab_stops.add(120, aw.TabAlignment.LEFT, aw.TabLeader.NONE)
+    builder.write('HH\t')
+    builder.font.underline = aw.Underline.SINGLE
+    builder.writeln('HHHHH')
+    builder.font.underline = aw.Underline.NONE
+    paragraph.tab_stops.clear()
+
+    numbering = doc.lists.add(aw.lists.ListTemplate.NUMBER_DEFAULT)
+    level = numbering.list_levels[0]
+    level.number_style = aw.NumberStyle.UPPERCASE_ROMAN
+    level.number_format = '\x00'
+    level.start_at = 8
+    level.number_position = 0
+    level.text_position = level.tab_position = 120
+    level.font.name = serif
+    level.font.size = 28
+    builder.font.name = sans
+    builder.font.size = 28
+    builder.list_format.list = numbering
+    builder.writeln('Body')
+    builder.writeln('Body')
+    builder.list_format.remove_numbers()
+
+    # Literal controls bypass list font selection while sharing the rasterizer.
+    builder.font.name = serif
+    builder.writeln('VIII')
+    builder.writeln('IX')
+    builder.font.name = sans
+    builder.write('VIII')
+
+    doc.save(str(docs_util.ensure_path(created['docId'])))
+    return created
+
+
+@pytest.fixture(params=['document', 'filename'])
+def render_layout(layout_document, request):
+    from functools import partial
+
+    from aliases.filename_alias_tools import build_alias_functions
+    from core.utils import docs_util
+
+    if request.param == 'document':
+        return partial(srv.tool_render_page_base64, layout_document['docId'])
+    aliases = build_alias_functions(lambda: docs_util, srv.document_store)
+    return partial(aliases['file_render_page_base64'], layout_document['name'])
+
+
+def _rendered_png(response):
+    assert response['mime'] == 'image/png'
+    assert response['ext'] == 'png'
+    return _png_rows(base64.b64decode(response['base64'], validate=True))
+
+
+def test_layout_page_defaults_and_errors(render_layout):
+    rows = _rendered_png(render_layout())
+    assert (len(rows[0]), len(rows)) == (800, 1350)  # Default 150 dpi
+    assert rows == _rendered_png(render_layout(page_index=0, fmt=''))
+    for fmt in ('   ', 'bmp'):
+        with pytest.raises(ValueError, match=f'^Unsupported render format: {fmt}$'):
+            render_layout(fmt=fmt)
+    for index in (-1, 2):
+        with pytest.raises(RuntimeError, match='Page index is out of range'):
+            render_layout(page_index=index)
+
+
+def _glyph_mask(rows, top):
+    # Crop the list column and remove surrounding whitespace.
+    ink = {(x, y) for y in range(top, top + 60) for x in range(132, 300) if rows[y][x] < 100}
+    assert ink
+    left = min(x for x, y in ink)
+    assert abs(left - 144) <= 3
+    first = min(y for x, y in ink)
+    return {(x - left, y - first) for x, y in ink}
+
+
+def test_word_compatible_layout(render_layout):
+    rows = _rendered_png(render_layout(page_index=1, fmt='PnG', dpi=144))
+    assert (len(rows[0]), len(rows)) == (768, 1296)
+
+    # Locate the underline independently of any evaluation banner. At two
+    # pixels per point the tab starts at (72 + 120) * 2 and spans five Hs.
+    underline = [
+        y
+        for y, row in enumerate(rows)
+        if max(row[387:501]) < 100 and min(row[370:381] + row[507:518]) > 200
+    ]
+    assert 1 <= len(underline) <= 4
+    baseline = underline[0] - 10
+    for line, starts in enumerate(((144, 324, 504), (144,), (144, 384))):
+        # Three equal words fill the justified line, one wraps, then the
+        # underlined word follows a two-character prefix and a left tab.
+        bottom = baseline - (2 - line) * 72
+        ink = {
+            (x, y)
+            for y in range(bottom - 32, bottom + 6)
+            for x in range(132, 636)
+            if rows[y][x] < 100
+        }
+        assert abs(max(y for x, y in ink) - bottom) <= 3
+        columns = {x for x, y in ink}
+        expected = {
+            start + 24 * i
+            for start in starts
+            for i in range(2 if line == 2 and start == 144 else 5)
+        }
+        for x in expected:
+            assert min(columns & set(range(x, x + 24))) == pytest.approx(x + 2, abs=2)
+            assert max(columns & set(range(x, x + 24))) == pytest.approx(x + 21, abs=2)
+        assert all(any(start <= x < start + 24 for start in expected) for x in columns)
+
+    # Compare VIII and IX to literal serif text. Allow up to 15% differing
+    # ink pixels for antialiasing, and require the sans control to fail.
+    masks = [_glyph_mask(rows, baseline + 24 + 72 * i) for i in range(5)]
+    eight, nine, serif_eight, serif_nine, sans_eight = masks
+
+    def distance(a, b):
+        return len(a ^ b) / len(a | b)
+
+    tolerance = 0.15
+    assert distance(eight, serif_eight) <= tolerance
+    assert distance(nine, serif_nine) <= tolerance
+    assert distance(eight, sans_eight) > tolerance

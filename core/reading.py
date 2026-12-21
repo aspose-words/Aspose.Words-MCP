@@ -1,4 +1,5 @@
 from io import BytesIO
+from math import isfinite
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -160,14 +161,26 @@ def get_info(doc_id: str) -> Dict[str, Any]:
     }
 
 
-def stats(doc_id: str) -> Dict[str, int]:
+def stats(doc_id: str, include_readability: bool = False) -> Dict[str, Any]:
+    if not isinstance(include_readability, bool):
+        raise ValueError('include_readability must be a boolean')
     path = _docs().ensure_path(doc_id)
     doc = aw.Document(str(path))
     text = doc.get_text()
     words = len([w for w in (text or '').split() if w])
     paras = doc.get_child_nodes(aw.NodeType.PARAGRAPH, True).count
     pages = _estimated_page_count(doc, paras)
-    return {'words': int(words), 'paragraphs': int(paras), 'pages': int(pages)}
+    result: Dict[str, Any] = {'words': int(words), 'paragraphs': int(paras), 'pages': int(pages)}
+    if include_readability:
+        statistics = doc.readability_statistics
+        scores = {
+            'flesch_reading_easy': statistics.flesch_reading_easy,
+            'flesch_kincaid_grade_level': statistics.flesch_kincaid_grade_level,
+        }
+        if not all(isfinite(score) for score in scores.values()):
+            raise ValueError('Aspose.Words returned non-finite readability scores')
+        result['readability'] = scores
+    return result
 
 
 def list_documents() -> list:

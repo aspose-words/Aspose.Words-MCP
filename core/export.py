@@ -1,21 +1,88 @@
 from __future__ import annotations
 
+import base64
 import datetime
 import math
+import re
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, Optional, Tuple
 
 import aspose.words as aw
 
 from core.utils.docs_util import ensure_path, ensure_resources_dir
 
+ExportResult = tuple[bytes, str, str] | tuple[bytes, str, str, dict[str, bytes]]
+_SVG_OPTIONS = {'text_output_mode', 'export_embedded_fonts', 'font_format'}
 
-def with_svg_embed_options() -> Any:
+
+def base64_response(result: ExportResult) -> dict[str, Any]:
+    data, mime, ext = result[:3]
+    response: dict[str, Any] = {'base64': base64.b64encode(data).decode(), 'mime': mime, 'ext': ext}
+    if len(result) == 4:
+        response['resources'] = [
+            {'name': name, 'base64': base64.b64encode(payload).decode()}
+            for name, payload in result[3].items()
+        ]
+    return response
+
+
+def _validate_svg_options(fmt: str, options: Optional[dict]) -> dict:
+    if options is None:
+        return {}
+    if not isinstance(options, dict):
+        raise ValueError('options must be an object')
+    if fmt != 'svg':
+        for key in sorted(_SVG_OPTIONS.intersection(options)):
+            raise ValueError(f'{key} is supported only for SVG output')
+    return options
+
+
+def with_svg_embed_options(options: dict) -> aw.saving.SvgSaveOptions:
     sso = aw.saving.SvgSaveOptions()
     sso.export_embedded_images = True
-    ensure_resources_dir('svg', sso)
+    if 'text_output_mode' not in options:
+        if 'font_format' in options or 'export_embedded_fonts' in options:
+            raise ValueError(
+                'font_format and export_embedded_fonts require text_output_mode=use_web_fonts'
+            )
+        return sso
+
+    mode = options['text_output_mode']
+    if not isinstance(mode, str) or mode.strip().lower().replace('-', '_') != 'use_web_fonts':
+        raise ValueError('text_output_mode must be use_web_fonts')
+    sso.text_output_mode = aw.saving.SvgTextOutputMode.USE_WEB_FONTS
+    embedded = options.get('export_embedded_fonts', sso.export_embedded_fonts)
+    if not isinstance(embedded, bool):
+        raise ValueError('export_embedded_fonts must be a boolean')
+    sso.export_embedded_fonts = embedded
+    formats = {'woff': aw.saving.ExportFontFormat.WOFF, 'ttf': aw.saving.ExportFontFormat.TTF}
+    font = options.get('font_format', 'woff')
+    if not isinstance(font, str) or font.strip().lower() not in formats:
+        raise ValueError('font_format must be woff or ttf')
+    sso.font_format = formats[font.strip().lower()]
     return sso
+
+
+def _save_svg(doc: aw.Document, options: dict) -> ExportResult:
+    sso = with_svg_embed_options(options)
+    out = BytesIO()
+    with TemporaryDirectory() as folder:
+        sso.resources_folder = folder
+        sso.resources_folder_alias = 'fonts'
+        doc.save(out, sso)
+        data = out.getvalue()
+        if 'text_output_mode' not in options or sso.export_embedded_fonts:
+            return data, 'image/svg+xml', 'svg'
+
+        resources = {}
+        styles = b' '.join(re.findall(rb'<style\b[^>]*>(.*?)</style>', data, re.DOTALL))
+        for rule in re.findall(rb'@font-face\s*\{([^}]*)\}', styles):
+            for name in re.findall(rb"""url\(['"]?fonts/([\w.-]+\.(?:woff|ttf))['"]?\)""", rule):
+                filename = name.decode()
+                resources[f'fonts/{filename}'] = (Path(folder) / filename).read_bytes()
+        return data, 'image/svg+xml', 'svg', resources
 
 
 def export_markdown(doc: Any) -> bytes:
@@ -219,19 +286,22 @@ def export(doc_id: str, fmt: str = 'docx') -> Tuple[bytes, str, str]:
 
 
 def render_page(
-    doc_id: str, page_index: int = 0, fmt: str = 'png', dpi: int = 150
-) -> Tuple[bytes, str, str]:
+    doc_id: str,
+    page_index: int = 0,
+    fmt: str = 'png',
+    dpi: int = 150,
+    options: Optional[dict] = None,
+) -> ExportResult:
     file_path = ensure_path(doc_id)
     doc = aw.Document(str(file_path))
     fmt_l = (fmt or 'png').lower()
+    if fmt_l == 'svg':
+        single = doc.extract_pages(int(page_index), 1)
+        return _save_svg(single, _validate_svg_options(fmt_l, options))
     if fmt_l in ('jpeg', 'jpg'):
         save_format = aw.SaveFormat.JPEG
         mime = 'image/jpeg'
         ext = 'jpg'
-    elif fmt_l == 'svg':
-        save_format = aw.SaveFormat.SVG
-        mime = 'image/svg+xml'
-        ext = 'svg'
     elif fmt_l == 'tiff':
         save_format = aw.SaveFormat.TIFF
         mime = 'image/tiff'
@@ -243,27 +313,21 @@ def render_page(
     else:
         raise ValueError(f'Unsupported render format: {fmt}')
     single = doc.extract_pages(int(page_index), 1)
+    _validate_svg_options(fmt_l, options)
     out = BytesIO()
-    if fmt_l == 'svg':
-        sso = aw.saving.SvgSaveOptions()
-        sso.export_embedded_images = True
-        ensure_resources_dir('svg', sso)
-        single.save(out, sso)
-    else:
-        iso = aw.saving.ImageSaveOptions(save_format)
-        iso.horizontal_resolution = float(dpi)
-        iso.vertical_resolution = float(dpi)
-        single.save(out, iso)
+    iso = aw.saving.ImageSaveOptions(save_format)
+    iso.horizontal_resolution = float(dpi)
+    iso.vertical_resolution = float(dpi)
+    single.save(out, iso)
     return out.getvalue(), mime, ext
 
 
 def export_advanced(
     doc_id: str, fmt: str = 'docx', options: Optional[Dict[str, Any]] = None
-) -> Tuple[bytes, str, str]:
+) -> ExportResult:
     file_path = ensure_path(doc_id)
     doc = aw.Document(str(file_path))
     fmt_l = (fmt or 'docx').lower()
-    opts = options or {}
     specs: Dict[str, Dict[str, Any]] = {
         'html': {
             'mime': 'text/html',
@@ -293,12 +357,6 @@ def export_advanced(
         },
         'md': {'mime': 'text/markdown', 'ext': 'md', 'custom': True},
         'markdown': {'mime': 'text/markdown', 'ext': 'md', 'custom': True},
-        'svg': {
-            'mime': 'image/svg+xml',
-            'ext': 'svg',
-            'save_format': aw.SaveFormat.SVG,
-            'builder': lambda: with_svg_embed_options(),
-        },
         'pdf': {
             'mime': 'application/pdf',
             'ext': 'pdf',
@@ -318,9 +376,12 @@ def export_advanced(
             'builder': lambda: _build_docling_opts(),
         },
     }
+    if fmt_l != 'pdf' and isinstance(options, dict) and 'comment_color' in options:
+        raise ValueError('comment_color is supported only for PDF export')
+    if fmt_l != 'svg' and fmt_l not in specs:
+        raise ValueError(f'Unsupported export format: {fmt}')
+    opts = _validate_svg_options(fmt_l, options)
     if 'comment_color' in opts:
-        if fmt_l != 'pdf':
-            raise ValueError('comment_color is supported only for PDF export')
         color = opts['comment_color']
         if not isinstance(color, str) or not color.strip():
             raise ValueError('comment_color must be a non-empty string: by_author')
@@ -329,9 +390,9 @@ def export_advanced(
         layout = doc.layout_options
         layout.revision_options.comment_color = aw.layout.RevisionColor.BY_AUTHOR
         layout.comment_display_mode = aw.layout.CommentDisplayMode.SHOW_IN_BALLOONS
-    spec = specs.get(fmt_l)
-    if not spec:
-        raise ValueError(f'Unsupported export format: {fmt}')
+    if fmt_l == 'svg':
+        return _save_svg(doc, opts)
+    spec = specs[fmt_l]
     if fmt_l == 'pdf' and opts.get('enable_text_shaping') is True:
         doc.layout_options.enable_text_shaping = True
     if spec.get('custom'):
