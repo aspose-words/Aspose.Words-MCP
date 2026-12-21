@@ -4,11 +4,11 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 ## Overview
-**Aspose.Words MCP** is a FastMCP-based MCP server built on top of [Aspose.Words for Python via .NET](https://products.aspose.com/words/python-net/). It automates Microsoft Word document creation and editing and exposes operations as MCP tools that any MCP-compatible client can call. The server is aligned with Aspose.Words for Python via .NET `26.11.0`. Supported transports: `stdio`, `streamable-http`, `sse`.
+**Aspose.Words MCP** is a FastMCP-based MCP server built on top of [Aspose.Words for Python via .NET](https://products.aspose.com/words/python-net/). It automates Microsoft Word document creation and editing and exposes operations as MCP tools that any MCP-compatible client can call. The server is aligned with Aspose.Words for Python via .NET `26.12.0`. Supported transports: `stdio`, `streamable-http`, `sse`.
 
 ## Features
 
-- Import HWP and WordPerfect files as editable DOCX copies
+- Import HWP, WordPerfect, ODT, and Word-generated HTML files as editable DOCX copies
 - Create documents; read/write text, headings, and paragraphs
 - Text replacement workflows, including optional run joining when needed
 - Text formatting (font, size, style, color, underline)
@@ -19,7 +19,8 @@
 - Footnotes and endnotes: add, convert, anchor-based operations, validation
 - Comments: get by author, by paragraph, all comments
 - Document properties: read/write (title, author, subject, keywords)
-- Document cleanup for symbolic fonts, styles, and lists
+- Document cleanup for symbolic fonts, styles, lists, and sensitive information
+- Document statistics and readability scores
 - Shape formatting with tiled texture fills
 - Document comparison with revision output
 - Protection: protect/unprotect, partial editing restrictions
@@ -141,13 +142,19 @@ Main tool categories:
 - comments/notes: comments, footnotes/endnotes
 - export/render: export (including Docling, signed PDF, and XPS advanced export), page rendering
 
-Use `import_document` with a file inside `DOCS_DATA_DIR` (default `./data`) to create a managed DOCX copy without changing the source. Relative paths start in that directory. Omit `load_format` for automatic detection or specify `"hwp"` for HWP 5.0 binary files or `"word_perfect"` for WordPerfect 6.x or later. Use the returned `docId` for editing and export.
+Use `import_document` with a file inside `DOCS_DATA_DIR` (default `./data`) to create a managed DOCX copy without changing the source. Relative paths start in that directory. Omit `load_format` for automatic detection or specify `"hwp"` for HWP 5.0 binary files, `"word_perfect"` for WordPerfect 6.x or later, or `"odt"` for OpenDocument Text. Supply `password` for encrypted ODT files. For Word-generated HTML, use automatic detection to preserve section borders, lists, indentation, and tab stops. Use the returned `docId` for editing and export.
 
 Use `cleanup_document` with `symbolic_fonts=true` to convert Symbol and Wingdings text to Unicode. The `unused_styles`, `unused_builtin_styles`, `duplicate_style`, and `unused_lists` flags control style and list cleanup independently. All flags default to false.
+
+Pass `remove_information` to `cleanup_document` to combine categories such as `["COMMENTS", "HIDDEN_TEXT", "REMOVE_PERSONAL_INFORMATION"]`. Other categories include `DOCUMENT_PROPERTIES`, `CUSTOM_XML_DATA`, `HEADERS_FOOTERS_AND_WATERMARKS`, `HIDDEN_SHAPES`, and `REVISIONS`. Both `REVISIONS` and `ALL` accept tracked edits and stop tracking. Use `NONE` alone for no removal.
+
+Call `stats` with `include_readability=true` to add Flesch Reading Ease and Flesch–Kincaid Grade Level scores under `readability` alongside the word, paragraph, and page counts.
 
 Use `add_chart_end` with `chart_type="column"` or `"waterfall"`, a shared `categories` list, and series objects containing `name` and numeric `values` matching the categories. Waterfall series also require a matching `is_subtotal` boolean array. Use the zero-based `chartIndex` and `seriesIndex` values from `list_charts` to select charts and series. `format_chart_plot_area` accepts one of `fill_color`, a one-color `gradient` object, or a `texture` object, plus optional `line_color` and `line_width_points`; colors use six-digit RGB hex, and omitted formatting fields retain their values. `get_waterfall_totals` inspects all points in the selected waterfall series, or a single zero-based `point_index`.
 
 Use `preset_texture` (e.g., `"canvas"`) with `set_shape_texture` or inside the chart's `texture` object. To resize an existing tiled fill, set `texture_horizontal_scale`, `texture_vertical_scale`, or both. Each scale must be a positive number.
+
+For SVG output with `export_base64_advanced` or `render_page_base64`, set `text_output_mode="use_web_fonts"` in `options`. Choose `font_format="woff"` (default) or `"ttf"`. Set `export_embedded_fonts=true` to embed fonts in the SVG. Otherwise, decode each returned `resources` entry’s `base64` data and save it at its `name` path relative to the SVG.
 
 For PDF output with `export_base64_advanced`, set `comment_color` to `"by_author"` in `options` to display comment balloons colored by author. For signed PDFs, set `digital_signature.hash_algorithm` to `"auto"` or omit it for automatic hash selection.
 

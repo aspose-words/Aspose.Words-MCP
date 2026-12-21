@@ -455,3 +455,30 @@ def test_properties_get_set():
     props = srv.tool_properties_get(did)
     assert props['title'] == 'T'
     assert props['author'] == 'A'
+
+
+@pytest.mark.parametrize('password', ['', ' \t ', 123, False, ['secret']])
+def test_import_rejects_malformed_password(tmp_path, monkeypatch, password):
+    monkeypatch.setattr(_docs, '_DATA_DIR', tmp_path)
+    source = tmp_path / 'encrypted.odt'
+    source.write_bytes((Path(__file__).parents[1] / 'fixtures' / source.name).read_bytes())
+    with pytest.raises(ValueError, match='password must be a non-blank string'):
+        srv.tool_import_document(source.name, password=password)
+    assert list(tmp_path.iterdir()) == [source]
+
+
+def test_import_ordinary_odt_and_check_explicit_format(tmp_path, monkeypatch):
+    import aspose.words as aw
+
+    monkeypatch.setattr(_docs, '_DATA_DIR', tmp_path)
+    source = tmp_path / 'ordinary.odt'
+    doc = aw.Document()
+    aw.DocumentBuilder(doc).write('Ordinary ODT')
+    doc.save(str(source), aw.SaveFormat.ODT)
+    doc_id, name = _io.import_from_file(source.name)
+    assert name == source.name
+    output = _docs.docx_path(doc_id)
+    assert 'Ordinary ODT' in aw.Document(str(output)).get_text()
+    with pytest.raises(ValueError, match='Expected an ODT document'):
+        _io.import_from_file(output.name, load_format='odt')
+    assert set(tmp_path.iterdir()) == {source, output}

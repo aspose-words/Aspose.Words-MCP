@@ -8,6 +8,7 @@ from typing import List, Optional, Tuple
 import aspose.words as aw
 
 from core.utils.docs_util import docx_path, ensure_path, get_data_dir
+from core.word_html import apply_word_html_formatting
 
 
 def create_document(name: Optional[str] = None) -> Tuple[str, str]:
@@ -20,6 +21,46 @@ def create_document(name: Optional[str] = None) -> Tuple[str, str]:
     return doc_id, name
 
 
+DOCUMENT_INFORMATION_TYPES = {
+    'NONE': aw.RemoveDocumentInformationType.NONE,
+    'COMMENTS': aw.RemoveDocumentInformationType.COMMENTS,
+    'REVISIONS': aw.RemoveDocumentInformationType.REVISIONS,
+    'DOCUMENT_PROPERTIES': aw.RemoveDocumentInformationType.DOCUMENT_PROPERTIES,
+    'REMOVE_PERSONAL_INFORMATION': aw.RemoveDocumentInformationType.REMOVE_PERSONAL_INFORMATION,
+    'CUSTOM_XML_DATA': aw.RemoveDocumentInformationType.CUSTOM_XML_DATA,
+    'HEADERS_FOOTERS_AND_WATERMARKS': (
+        aw.RemoveDocumentInformationType.HEADERS_FOOTERS_AND_WATERMARKS
+    ),
+    'HIDDEN_TEXT': aw.RemoveDocumentInformationType.HIDDEN_TEXT,
+    'HIDDEN_SHAPES': aw.RemoveDocumentInformationType.HIDDEN_SHAPES,
+    'ALL': aw.RemoveDocumentInformationType.ALL,
+}
+
+
+def _information_mask(categories: list[str] | None) -> int:
+    if categories is None:
+        return 0
+    if not isinstance(categories, list):
+        raise ValueError('remove_information must be a list of category names')
+
+    mask = 0
+    has_none = False
+    for category in categories:
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError('remove_information entries must be non-blank strings')
+        name = '_'.join(category.upper().replace('-', ' ').replace('_', ' ').split())
+        if name not in DOCUMENT_INFORMATION_TYPES:
+            choices = ', '.join(DOCUMENT_INFORMATION_TYPES)
+            raise ValueError(
+                f'Unknown remove_information category {category!r}. Expected {choices}'
+            )
+        has_none |= name == 'NONE'
+        mask |= DOCUMENT_INFORMATION_TYPES[name]
+    if has_none and mask:
+        raise ValueError('remove_information cannot combine NONE with other categories')
+    return mask
+
+
 def cleanup_document(
     doc_id: str,
     symbolic_fonts: bool = False,
@@ -27,6 +68,7 @@ def cleanup_document(
     unused_lists: bool = False,
     duplicate_style: bool = False,
     unused_builtin_styles: bool = False,
+    remove_information: list[str] | None = None,
 ) -> bool:
     flags = {
         'symbolic_fonts': symbolic_fonts,
@@ -39,23 +81,39 @@ def cleanup_document(
         if not isinstance(value, bool):
             raise ValueError(f'{name} must be a boolean')
 
+    mask = _information_mask(remove_information)
     path = ensure_path(doc_id)
-    if not any(flags.values()):
+    if not any(flags.values()) and not mask:
         return True
 
     doc = aw.Document(str(path))
-    options = aw.CleanupOptions()
-    options.symbolic_fonts = symbolic_fonts
-    options.unused_styles = unused_styles
-    options.unused_lists = unused_lists
-    options.duplicate_style = duplicate_style
-    options.unused_builtin_styles = unused_builtin_styles
-    doc.cleanup(options)
+    if any(flags.values()):
+        options = aw.CleanupOptions()
+        options.symbolic_fonts = symbolic_fonts
+        options.unused_styles = unused_styles
+        options.unused_lists = unused_lists
+        options.duplicate_style = duplicate_style
+        options.unused_builtin_styles = unused_builtin_styles
+        doc.cleanup(options)
+    # In 26.12 removing a parent comment can leave its replies orphaned.
+    if mask & aw.RemoveDocumentInformationType.COMMENTS:
+        for node in doc.get_child_nodes(aw.NodeType.COMMENT, True).to_array():
+            node.as_comment().remove_all_replies()
+
+    # The Python binding accepts named IntEnum members only, not arbitrary OR masks.
+    if mask == aw.RemoveDocumentInformationType.ALL:
+        doc.remove_document_information(aw.RemoveDocumentInformationType.ALL)
+    elif mask:
+        for kind in DOCUMENT_INFORMATION_TYPES.values():
+            if kind != aw.RemoveDocumentInformationType.ALL and mask & kind:
+                doc.remove_document_information(kind)
     doc.save(str(path), aw.SaveFormat.DOCX)
     return True
 
 
-def import_from_file(filename: str, load_format: Optional[str] = None) -> Tuple[str, str]:
+def import_from_file(
+    filename: str, load_format: Optional[str] = None, password: Optional[str] = None
+) -> Tuple[str, str]:
     if not str(filename).strip():
         raise ValueError('filename must not be blank')
     root = get_data_dir().resolve()
@@ -67,8 +125,10 @@ def import_from_file(filename: str, load_format: Optional[str] = None) -> Tuple[
     if not src_path.is_file():
         raise ValueError(f'Source path is not a file: {filename}')
 
+    if password is not None and (not isinstance(password, str) or not password.strip()):
+        raise ValueError('password must be a non-blank string')
+
     if load_format is None:
-        doc = aw.Document(str(src_path))
         expected = {'.hwp': aw.LoadFormat.HWP, '.wpd': aw.LoadFormat.WORD_PERFECT}.get(
             src_path.suffix.lower()
         )
@@ -78,18 +138,32 @@ def import_from_file(filename: str, load_format: Optional[str] = None) -> Tuple[
             if isinstance(load_format, str)
             else ''
         )
+        formats = {
+            'hwp': aw.LoadFormat.HWP,
+            'word_perfect': aw.LoadFormat.WORD_PERFECT,
+            'odt': aw.LoadFormat.ODT,
+        }
+        if key not in formats:
+            raise ValueError("load_format must be 'hwp', 'word_perfect', 'odt' or omitted")
+        expected = formats[key]
+
+    if load_format is None and password is None:
+        doc = aw.Document(str(src_path))
+    else:
         options = aw.loading.LoadOptions()
-        if key == 'hwp':
-            options.load_format = aw.LoadFormat.HWP
-        elif key == 'word_perfect':
-            options.load_format = aw.LoadFormat.WORD_PERFECT
-        else:
-            raise ValueError("load_format must be 'hwp', 'word_perfect' or omitted")
-        expected = options.load_format
+        if load_format is not None:
+            options.load_format = expected
+        if password is not None:
+            options.password = password
         doc = aw.Document(str(src_path), options)
+
+    if load_format is None and doc.original_load_format == aw.LoadFormat.HTML:
+        apply_word_html_formatting(doc, src_path)
 
     # Aspose can detect another format even with an explicit load hint.
     if expected is not None and doc.original_load_format != expected:
+        if expected == aw.LoadFormat.ODT:
+            raise ValueError('Expected an ODT document')
         if expected == aw.LoadFormat.HWP:
             raise ValueError('Expected an HWP 5.0 binary document')
         raise ValueError('Expected a WordPerfect 6.x or later document')

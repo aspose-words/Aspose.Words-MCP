@@ -147,16 +147,20 @@ def build_alias_functions(
         return {}
 
     def file_render_page_base64(
-        filename: str, page_index: int = 0, fmt: str = 'png', dpi: int = 150
+        filename: str,
+        page_index: int = 0,
+        fmt: str = 'png',
+        dpi: int = 150,
+        options: Optional[dict] = None,
     ):
         did = _resolve_doc_id_for_filename(get_docs, document_store, filename)
-        data, mime, ext = _export.render_page(did, page_index=page_index, fmt=fmt, dpi=dpi)
-        return {'base64': base64.b64encode(data).decode('utf-8'), 'mime': mime, 'ext': ext}
+        return _export.base64_response(
+            _export.render_page(did, page_index=page_index, fmt=fmt, dpi=dpi, options=options)
+        )
 
     def file_export_base64_advanced(filename: str, fmt: str, options: Optional[dict] = None):
         did = _resolve_doc_id_for_filename(get_docs, document_store, filename)
-        data, mime, ext = _export.export_advanced(did, fmt=fmt, options=options)
-        return {'base64': base64.b64encode(data).decode('utf-8'), 'mime': mime, 'ext': ext}
+        return _export.base64_response(_export.export_advanced(did, fmt=fmt, options=options))
 
     def file_search_and_replace(
         filename: str,
@@ -336,10 +340,14 @@ def register_alias_tools(mcp, functions: Dict[str, Callable[..., Dict[str, Any]]
 
     @mcp.tool()
     def file_render_page_base64(
-        filename: str, page_index: int = 0, fmt: str = 'png', dpi: int = 150
+        filename: str,
+        page_index: int = 0,
+        fmt: str = 'png',
+        dpi: int = 150,
+        options: Optional[dict] = None,
     ):
         return functions['file_render_page_base64'](
-            filename=filename, page_index=page_index, fmt=fmt, dpi=dpi
+            filename=filename, page_index=page_index, fmt=fmt, dpi=dpi, options=options
         )
 
     registered.append('file_render_page_base64')
