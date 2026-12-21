@@ -178,6 +178,7 @@ def _apply_lists(doc, items, rules):
     earliest = _ordered_indices(expected, actual, indices)
     latest = _ordered_indices(reversed(expected), actual, reversed(indices))
     lists = {}
+    initialized_levels = set()
     for (style, label, body), first, last in zip(items, earliest, reversed(latest), strict=True):
         if first is None or first != last:
             continue
@@ -228,9 +229,19 @@ def _apply_lists(doc, items, rules):
             level.number_format = marker or _number_format(definition.get('mso-level-text', '•'))
         elif pattern := definition.get('mso-level-text'):
             level.number_format = _number_format(pattern)
-        start = definition.get('mso-level-start-at', '')
-        if re.fullmatch(r'[0-9]{1,5}', start) and int(start) <= 32767:
-            level.start_at = int(start)
+        if (key, index) not in initialized_levels:
+            initialized_levels.add((key, index))
+            start = definition.get('mso-level-start-at', '')
+            # A copied fragment can start midway through a Word list.
+            if (
+                not start
+                and numbering == aw.NumberStyle.ARABIC
+                and not definition.get('mso-level-text')
+                and (number := re.fullmatch(r'([0-9]{1,5})\.', marker))
+            ):
+                start = number[1]
+            if re.fullmatch(r'[0-9]{1,5}', start) and int(start) <= 32767:
+                level.start_at = int(start)
         level.alignment = {
             'right': aw.lists.ListLevelAlignment.RIGHT,
             'center': aw.lists.ListLevelAlignment.CENTER,

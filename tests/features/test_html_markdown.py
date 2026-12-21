@@ -420,6 +420,23 @@ def test_import_word_html_list_hyperlink(tmp_path, monkeypatch):
     assert [tab.position for tab in fmt.tab_stops] == [120, 168]
 
 
+def test_import_word_html_continued_numbering(tmp_path, monkeypatch):
+    html = _WORD_HTML.read_text()
+    start = html.index('<p class=MsoListParagraphCxSpFirst')
+    end = html.index('</p>', start) + len('</p>')
+    first = html[start:end].replace('>1.<span', '>12.<span')
+    second = first.replace('>12.<span', '>13.<span').replace('A1', 'A2')
+    managed = _import_word_html(
+        tmp_path, monkeypatch, (html[:start] + first + second + html[end:]).encode()
+    )
+    managed.update_list_labels()
+    assert [
+        (p.as_paragraph().list_label.label_string, p.get_text().strip())
+        for p in managed.first_section.body.paragraphs
+        if p.as_paragraph().list_format.is_list_item
+    ] == [('12.', 'A1'), ('13.', 'A2'), ('a.', 'C2')]
+
+
 @pytest.mark.parametrize('tag', ['p', 'h1', 'h6'])
 def test_import_word_html_list_continuity(tmp_path, monkeypatch, tag):
     html = _WORD_HTML.read_text()
